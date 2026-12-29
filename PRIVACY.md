@@ -1,29 +1,9 @@
-# Privacy and accessibility inventory
+# Privacy and data processing
 
-This inventory describes the current technical data flows, not a claim
-of legal compliance. The operator owns lawful basis, notices, rights,
-retention and any external processor arrangements.
+ActivityPub exposes provider-authorized public profiles, posts, descriptions, media and canonical IDs to the Fediverse. External servers may independently copy, cache, index or redistribute that data. Use publication providers only for content intended for unrestricted public distribution. A provider must never expose private CRM data merely because it exists.
 
-| Processing | Storage | Access and recipients |
-|---|---|---|
-| Local accounts | Existing users table, username, email, password hash, privacy flag, creation time | Local maintenance; password hashes and email are not returned by discovery |
-| Actors and keys | Existing actors table; public PEM in DB; private PEM in configured key directory | Public actor document and public key; private keys restricted to server maintenance |
-| Federation history | Existing objects, followers, activities and delivery_queue tables | Existing local database; public objects and Atom feed only for public local accounts and public posts |
-| Discovery and HTTP | Request metadata in existing server logs; limited service messages in the configured logger | Web host and configured logger; public discovery responses to requesting clients |
-| Inbox | No incoming POST processing in this version | No inbound body stored or remote target fetched; GET returns legacy empty collection |
+The five owned federation tables contain remote actor and inbox URLs, follows, signed-activity replay fingerprints, likes, reply/message plain text, publication IDs/fingerprints/revisions, and a delivery queue. Remote HTTP is signed with per-account RSA keys stored outside the web root (0600, actor directory 0700). It uses verified HTTPS, no redirects and public DNS/IP restrictions. Successful/cancelled deliveries clear bodies; failed delivery bodies expire after 30 days. Received message/reply content expires after 30 days. Accompanying receipt hashes are retained to prevent replay; delivery recipient metadata for public objects is retained for later Delete. Follow state persists until Undo or verified actor deletion. Like state persists until Undo or actor deletion. Signed remote actor deletion removes its follow, interaction and delivery data for the addressed local account. Local actor withdrawal clears follows and interactions, but signing keys, tombstone IDs and delivery evidence remain necessary for federation. The operator must define retention of long-lived provenance and key backups, and handle erasure requests, including deletion of associated replay hashes where compatible with security obligations.
 
-Older stored federation data and logs may contain personal data and
-may have reached remote servers under the previous implementation.
-They are not automatically deleted during upgrade. A controller needs
-a demonstrable retention/deletion process for account, follower,
-activity, object, queue and key records, including backups and remote
-copies. The actual configured storage path, database permissions,
-server TLS, recipient locations and retention must be reviewed.
-Private PEM files belong outside web-accessible paths with restrictive
-permissions; rotate compromised keys through a reviewed process.
+Incoming private messages are not encrypted end to end. Only addressed recipients are accepted, and message content is not returned by any public route. The CLI-only maintenance output can show recent text to the site operator; restrict shell and database privileges. Existing web server/database logs and backups may retain personal data; configure retention and access controls centrally. Do not enable SQL/debug logging of message content. Remote hosts receive public posts and signature headers. No external API credential or third-party hosted service is required. There is no remote media download in inbox handling.
 
-The protocol endpoints emit machine-readable JSON or Atom, not a web
-UI. Existing human profile and public site pages are governed by their
-own plugins; accessibility of those pages is not established by this
-protocol migration. Real federation, rights handling, key rotation and
-live security testing have not been verified.
+The software does not establish a legal basis or guarantee GDPR/ePrivacy compliance. Deployment operator is responsible for notice, consent/rights where applicable, privacy policy, processor/recipient and transfer assessment, moderation, retention/deletion and security monitoring. Residual gaps include denial-of-service limits at the web server, remote copies, signed Delete after a remote actor key becomes unavailable, and no operator-facing moderation/erasure UI in this demo milestone.
