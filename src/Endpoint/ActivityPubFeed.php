@@ -1,10 +1,18 @@
 <?php declare(strict_types=1);
 
-namespace ActivityPub\Endpoint;
+/***************************************************************
+ * This file is part of ActivityPub for BASE3 Framework.
+ * Developed by Daniel Dahme
+ * Licensed under GPL-3.0
+ * https://base3.de
+ * https://github.com/ddbase3/ActivityPub
+ ***************************************************************/
 
-use Base3\Database\Api\IDatabase;
-use Base3\Logger\Api\ILogger;
-use ActivityPub\Api\IActivityPubEndpoint;
+namespace Base3\ActivityPub\Endpoint;
+
+use Base3\CoreFoundation\Database\Api\IDatabase;
+use Base3\CoreFoundation\Logger\Api\ILogger;
+use Base3\ActivityPub\Api\IActivityPubEndpoint;
 
 /**
  * ActivityPub Atom feed endpoint.
@@ -29,7 +37,7 @@ final class ActivityPubFeed implements IActivityPubEndpoint {
 		$user = null;
 		$path = $_SERVER['REQUEST_URI'] ?? '';
 		if (preg_match('#^/users/([^/]+)\.atom#', $path, $m)) {
-			$user = $m[1];
+			$user = rawurldecode($m[1]);
 		}
 		if (!$user) {
 			header('HTTP/1.0 400 Bad Request');
@@ -44,7 +52,7 @@ final class ActivityPubFeed implements IActivityPubEndpoint {
 			SELECT a.id, a.uri, u.username
 			FROM users u
 			JOIN actors a ON a.userId = u.id
-			WHERE u.username = '$userEsc'
+			WHERE u.username = '$userEsc' AND u.isPrivate = 0
 		");
 		if (!$actor) {
 			header('HTTP/1.0 404 Not Found');
@@ -55,7 +63,7 @@ final class ActivityPubFeed implements IActivityPubEndpoint {
 		$posts = $this->database->multiQuery("
 			SELECT o.id, o.uri, o.type, o.content, o.mediaUrl, o.createdAt
 			FROM objects o
-			WHERE o.actorId = {$actor['id']}
+			WHERE o.actorId = {$actor['id']} AND o.visibility = 'public'
 			ORDER BY o.createdAt DESC
 			LIMIT 20
 		");

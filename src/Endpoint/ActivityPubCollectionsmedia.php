@@ -1,8 +1,16 @@
 <?php declare(strict_types=1);
 
-namespace ActivityPub\Endpoint;
+/***************************************************************
+ * This file is part of ActivityPub for BASE3 Framework.
+ * Developed by Daniel Dahme
+ * Licensed under GPL-3.0
+ * https://base3.de
+ * https://github.com/ddbase3/ActivityPub
+ ***************************************************************/
 
-use ActivityPub\Api\IActivityPubEndpoint;
+namespace Base3\ActivityPub\Endpoint;
+
+use Base3\ActivityPub\Api\IActivityPubEndpoint;
 
 /**
  * ActivityPub Media collection endpoint.

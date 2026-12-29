@@ -1,8 +1,16 @@
 <?php declare(strict_types=1);
 
-namespace ActivityPub\Endpoint;
+/***************************************************************
+ * This file is part of ActivityPub for BASE3 Framework.
+ * Developed by Daniel Dahme
+ * Licensed under GPL-3.0
+ * https://base3.de
+ * https://github.com/ddbase3/ActivityPub
+ ***************************************************************/
 
-use ActivityPub\Api\IActivityPubEndpoint;
+namespace Base3\ActivityPub\Endpoint;
+
+use Base3\ActivityPub\Api\IActivityPubEndpoint;
 
 /**
  * ActivityPub NodeInfo endpoint (/nodeinfo/2.0 or /2.1).
@@ -23,7 +31,7 @@ final class ActivityPubNodeinfo implements IActivityPubEndpoint {
 			'version' => '2.0',
 			'software' => [
 				'name'    => 'base3',
-				'version' => '0.1.0'
+				'version' => '5.0.0'
 			],
 			'protocols' => ['activitypub'],
 			'services' => [

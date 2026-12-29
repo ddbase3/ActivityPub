@@ -1,10 +1,18 @@
 <?php declare(strict_types=1);
 
-namespace ActivityPub\Endpoint;
+/***************************************************************
+ * This file is part of ActivityPub for BASE3 Framework.
+ * Developed by Daniel Dahme
+ * Licensed under GPL-3.0
+ * https://base3.de
+ * https://github.com/ddbase3/ActivityPub
+ ***************************************************************/
 
-use Base3\Database\Api\IDatabase;
-use Base3\Logger\Api\ILogger;
-use ActivityPub\Api\IActivityPubEndpoint;
+namespace Base3\ActivityPub\Endpoint;
+
+use Base3\CoreFoundation\Database\Api\IDatabase;
+use Base3\CoreFoundation\Logger\Api\ILogger;
+use Base3\ActivityPub\Api\IActivityPubEndpoint;
 
 /**
  * ActivityPub Object endpoint.
@@ -45,7 +53,8 @@ final class ActivityPubObject implements IActivityPubEndpoint {
 			       o.createdAt, a.uri AS actorUri
 			FROM objects o
 			JOIN actors a ON a.id = o.actorId
-			WHERE o.id = $objectId
+			JOIN users u ON u.id = a.userId
+			WHERE o.id = $objectId AND o.visibility = 'public' AND u.isPrivate = 0
 		");
 
 		if (!$row) {

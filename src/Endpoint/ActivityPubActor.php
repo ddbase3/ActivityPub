@@ -1,11 +1,18 @@
 <?php declare(strict_types=1);
 
-namespace ActivityPub\Endpoint;
+/***************************************************************
+ * This file is part of ActivityPub for BASE3 Framework.
+ * Developed by Daniel Dahme
+ * Licensed under GPL-3.0
+ * https://base3.de
+ * https://github.com/ddbase3/ActivityPub
+ ***************************************************************/
 
-use Base3\Database\Api\IDatabase;
-use Base3\Logger\Api\ILogger;
-use ActivityPub\Api\IActivityPubEndpoint;
-use ActivityPub\Api\IActivityPubKeyService;
+namespace Base3\ActivityPub\Endpoint;
+
+use Base3\CoreFoundation\Database\Api\IDatabase;
+use Base3\CoreFoundation\Logger\Api\ILogger;
+use Base3\ActivityPub\Api\IActivityPubEndpoint;
 
 /**
  * ActivityPub Actor endpoint.
@@ -17,7 +24,6 @@ use ActivityPub\Api\IActivityPubKeyService;
 final class ActivityPubActor implements IActivityPubEndpoint {
 
 	public function __construct(
-		private readonly IActivityPubKeyService $keyService,
 		private readonly IDatabase $database,
 		private readonly ILogger $logger
 	) {}
@@ -33,7 +39,7 @@ final class ActivityPubActor implements IActivityPubEndpoint {
 		$actorName = null;
 		$path = $_SERVER['REQUEST_URI'] ?? '';
 		if (preg_match('#^/users/([^/?]+)#', $path, $m)) {
-			$actorName = $m[1];
+			$actorName = rawurldecode($m[1]);
 		}
 		if (!$actorName) {
 			header('HTTP/1.0 400 Bad Request');
@@ -47,7 +53,7 @@ final class ActivityPubActor implements IActivityPubEndpoint {
 			SELECT a.id, a.uri, a.publicKey, u.isPrivate, u.createdAt
 			FROM actors a
 			JOIN users u ON u.id = a.userId
-			WHERE a.uri LIKE '%/users/$actorNameEsc'
+			WHERE u.username = '$actorNameEsc'
 		");
 
 		if (!$row) {
@@ -65,8 +71,8 @@ final class ActivityPubActor implements IActivityPubEndpoint {
 		// ---- load or generate public key ----
 		$publicKeyPem = $row['publicKey'] ?? '';
 		if (empty($publicKeyPem)) {
-			$this->keyService->ensureKeys($actorName);
-			$publicKeyPem = $this->keyService->getPublicKeyPem($actorName);
+			http_response_code(503);
+			return '{"error":"actor_key_unavailable"}';
 		}
 
 		$isPrivate = (int)($row['isPrivate'] ?? 0);
@@ -123,28 +129,6 @@ final class ActivityPubActor implements IActivityPubEndpoint {
 			]
 		];
 
-		// optional sharedInbox (only if globally implemented)
-		$sharedInbox = "https://$domain/ap/inbox";
-		if ($this->endpointExists($sharedInbox)) {
-			$actor['endpoints'] = ['sharedInbox' => $sharedInbox];
-		}
-
 		return json_encode($actor, JSON_UNESCAPED_SLASHES);
 	}
-
-	/**
-	 * Helper: check if a global endpoint exists
-	 */
-	private function endpointExists(string $url): bool {
-		// lightweight HEAD request
-		$ch = curl_init($url);
-		curl_setopt($ch, CURLOPT_NOBODY, true);
-		curl_setopt($ch, CURLOPT_TIMEOUT, 2);
-		curl_setopt($ch, CURLOPT_RETURNTRANSFER, true);
-		$ok = curl_exec($ch) !== false;
-		$code = (int)curl_getinfo($ch, CURLINFO_HTTP_CODE);
-		curl_close($ch);
-		return $ok && $code >= 200 && $code < 400;
-	}
 }
-

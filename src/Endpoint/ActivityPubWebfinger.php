@@ -1,10 +1,18 @@
 <?php declare(strict_types=1);
 
-namespace ActivityPub\Endpoint;
+/***************************************************************
+ * This file is part of ActivityPub for BASE3 Framework.
+ * Developed by Daniel Dahme
+ * Licensed under GPL-3.0
+ * https://base3.de
+ * https://github.com/ddbase3/ActivityPub
+ ***************************************************************/
 
-use Base3\Logger\Api\ILogger;
-use ActivityPub\Api\IActivityPubEndpoint;
-use ActivityPub\Api\IActivityPubAccountService;
+namespace Base3\ActivityPub\Endpoint;
+
+use Base3\CoreFoundation\Logger\Api\ILogger;
+use Base3\ActivityPub\Api\IActivityPubEndpoint;
+use Base3\ActivityPub\Api\IActivityPubAccountService;
 
 /**
  * ActivityPub WebFinger service.
@@ -27,14 +35,14 @@ final class ActivityPubWebfinger implements IActivityPubEndpoint {
 		$domain   = $_SERVER['SERVER_NAME'];
 		$resource = $_GET['resource'] ?? '';
 
-		if (!str_starts_with($resource, 'acct:')) {
+		if (!is_string($resource) || !str_starts_with($resource, 'acct:')) {
 			header('HTTP/1.0 400 Bad Request');
 			return json_encode(['error' => 'Missing acct: prefix']);
 		}
 
 		[$username, $reqDomain] = explode('@', substr($resource, 5), 2) + [null, null];
 
-		if ($reqDomain !== $domain) {
+		if (!is_string($username) || $username === '' || $reqDomain !== $domain) {
 			header('HTTP/1.0 404 Not Found');
 			return json_encode(['error' => 'Wrong domain']);
 		}

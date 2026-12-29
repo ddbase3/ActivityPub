@@ -1,8 +1,16 @@
 <?php declare(strict_types=1);
 
-namespace ActivityPub\Api;
+/***************************************************************
+ * This file is part of ActivityPub for BASE3 Framework.
+ * Developed by Daniel Dahme
+ * Licensed under GPL-3.0
+ * https://base3.de
+ * https://github.com/ddbase3/ActivityPub
+ ***************************************************************/
 
-use Base3\Api\IBase;
+namespace Base3\ActivityPub\Api;
+
+use Base3\CoreFoundation\Api\IBase;
 
 /**
  * Marker interface for ActivityPub endpoints.
@@ -11,7 +19,9 @@ use Base3\Api\IBase;
 interface IActivityPubEndpoint extends IBase {
 
 	/**
-	 * Generate ActivityPub output (usually JSON).
+	 * Generate output for the matched ActivityPub route (JSON or Atom).
+	 * @return string Serialized response body.
+	 * Endpoint implementations may set the HTTP status.
 	 */
 	public function getOutput(): string;
 }

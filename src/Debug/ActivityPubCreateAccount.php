@@ -1,25 +1,36 @@
 <?php declare(strict_types=1);
 
-namespace ActivityPub\Debug;
+/***************************************************************
+ * This file is part of ActivityPub for BASE3 Framework.
+ * Developed by Daniel Dahme
+ * Licensed under GPL-3.0
+ * https://base3.de
+ * https://github.com/ddbase3/ActivityPub
+ ***************************************************************/
 
-use Base3\Api\IOutput;
-use Base3\Api\IRequest;
-use ActivityPub\Api\IActivityPubAccountService;
-use Base3\Database\Api\IDatabase;
-use Base3\Logger\Api\ILogger;
+namespace Base3\ActivityPub\Debug;
+
+use Base3\CoreFoundation\Api\IOutput;
+use Base3\CoreFoundation\Api\IHelp;
+use Base3\CoreFoundation\Api\IRequest;
+use Base3\CoreFoundation\Configuration\Api\IConfiguration;
+use Base3\ActivityPub\Api\IActivityPubAccountService;
+use Base3\CoreFoundation\Database\Api\IDatabase;
+use Base3\CoreFoundation\Logger\Api\ILogger;
 
 /**
  * Simple account creation endpoint for local users.
- * Example: /createaccount?username=alice&email=alice@example.com&password=secret
+ * Restricted to local CLI maintenance; never accepts web requests.
  * Also inserts a first demo post with an image.
  */
-final class ActivityPubCreateAccount implements IOutput {
+final class ActivityPubCreateAccount implements IOutput, IHelp {
 
 	public function __construct(
 		private readonly IActivityPubAccountService $accountService,
 		private readonly IRequest $request,
 		private readonly IDatabase $database,
-		private readonly ILogger $logger
+		private readonly ILogger $logger,
+		private readonly IConfiguration $configuration
 	) {}
 
 	public static function getName(): string {
@@ -27,6 +38,10 @@ final class ActivityPubCreateAccount implements IOutput {
 	}
 
 	public function getOutput(string $out = 'html', bool $final = false): string {
+		if (!$this->request->isCli()) {
+			http_response_code(403);
+			return '{"error":"forbidden"}';
+		}
 		$username = trim((string)($this->request->get('username') ?? ''));
 		$email    = trim((string)($this->request->get('email') ?? ''));
 		$password = trim((string)($this->request->get('password') ?? ''));
@@ -42,15 +57,15 @@ final class ActivityPubCreateAccount implements IOutput {
 			// create local actor
 			$actorId = $this->accountService->createAccount($username, $email, $password);
 
-			$domain   = $_SERVER['SERVER_NAME'];
-			$actorUrl = "https://$domain/users/" . rawurlencode($username);
+			$baseUrl = rtrim($this->configuration->getString('base', 'url'), '/');
+			$actorUrl = $baseUrl . '/users/' . rawurlencode($username);
 
 			// insert demo post
 			$this->database->connect();
 			$content   = "My first Fediverse post! 🎉";
-			$mediaUrl  = "https://$domain/userfiles/ActivityPub/vyara.jpg";
+			$mediaUrl  = $baseUrl . "/userfiles/ActivityPub/vyara.jpg";
 			$createdAt = gmdate('Y-m-d H:i:s');
-			$objectUri = "https://$domain/ap/objects/" . uniqid();
+			$objectUri = $baseUrl . "/ap/objects/" . uniqid();
 
 			$this->database->nonQuery("
 				INSERT INTO objects (actorId, uri, type, content, mediaUrl, visibility, createdAt)
@@ -81,10 +96,10 @@ final class ActivityPubCreateAccount implements IOutput {
 		} catch (\Throwable $e) {
 			header('HTTP/1.0 500 Internal Server Error');
 			$this->logger->error(
-				"Account creation error: " . $e->getMessage(),
+				"Account creation failed",
 				['scope' => 'ActivityPub']
 			);
-			return json_encode(['error' => $e->getMessage()]);
+			return json_encode(['error' => 'account_creation_failed']);
 		}
 	}
 

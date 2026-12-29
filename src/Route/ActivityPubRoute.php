@@ -1,12 +1,18 @@
 <?php declare(strict_types=1);
 
-namespace ActivityPub\Route;
+/***************************************************************
+ * This file is part of ActivityPub for BASE3 Framework.
+ * Developed by Daniel Dahme
+ * Licensed under GPL-3.0
+ * https://base3.de
+ * https://github.com/ddbase3/ActivityPub
+ ***************************************************************/
 
-use Base3\Route\Api\IRoute;
-use Base3\Api\IClassMap;
-use Base3\Logger\Api\ILogger;
-use ActivityPub\Api\IActivityPubEndpoint;
-use Base3\Api\IOutput;
+namespace Base3\ActivityPub\Route;
+
+use Base3\CoreFoundation\Route\Api\IRoute;
+use Base3\CoreFoundation\Api\IClassMap;
+use Base3\ActivityPub\Api\IActivityPubEndpoint;
 
 /**
  * Central ActivityPub route.
@@ -29,8 +35,7 @@ use Base3\Api\IOutput;
 final class ActivityPubRoute implements IRoute {
 
 	public function __construct(
-		private readonly IClassMap $classmap,
-		private readonly ILogger $logger
+		private readonly IClassMap $classmap
 	) {}
 
 	public function match(string $path): ?array {
@@ -59,6 +64,8 @@ final class ActivityPubRoute implements IRoute {
 				if (isset($m[1])) {
 					if ($key === 'object') {
 						$match['id'] = $m[1];
+					} elseif ($key === 'nodeinfo') {
+						$match['version'] = $m[1];
 					} else {
 						$match['user'] = $m[1];
 					}
@@ -70,37 +77,6 @@ final class ActivityPubRoute implements IRoute {
 	}
 
 	public function dispatch(array $match): string {
-		$uri     = $_SERVER['REQUEST_URI'] ?? '';
-		$method  = $_SERVER['REQUEST_METHOD'] ?? '';
-		$headers = function_exists('getallheaders') ? getallheaders() : [];
-		$body    = file_get_contents('php://input');
-
-		// log incoming request
-		$this->logger->info("ActivityPub request $method $uri", [
-			'scope'   => 'ActivityPub',
-			'match'   => $match,
-			'headers' => $headers,
-			'body'    => $body
-		]);
-
-		// special case: relme page (HTML, IOutput)
-		if ($match['ap'] === 'relme') {
-			$instance = $this->classmap->getInstanceByInterfaceName(IOutput::class, 'activitypubrelmepage');
-			if (!is_object($instance)) {
-				header('HTTP/1.0 404 Not Found');
-				return "404 Not Found\n";
-			}
-			header('Content-Type: text/html; charset=utf-8');
-			$out = (string)$instance->getOutput();
-
-			$this->logger->info("ActivityPub response $uri", [
-				'scope'    => 'ActivityPub',
-				'response' => mb_substr($out, 0, 2000)
-			]);
-
-			return $out;
-		}
-
 		// default ActivityPub endpoints
 		$name = 'activitypub' . $match['ap'];
 		$instance = $this->classmap->getInstanceByInterfaceName(IActivityPubEndpoint::class, $name);
@@ -129,13 +105,6 @@ final class ActivityPubRoute implements IRoute {
 		}
 
 		$out = (string)$instance->getOutput();
-
-		// log response
-		$this->logger->info("ActivityPub response $uri", [
-			'scope'    => 'ActivityPub',
-			'response' => mb_substr($out, 0, 2000)
-		]);
-
 		return $out;
 	}
 }

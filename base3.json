@@ -1,0 +1,11 @@
+{
+	"manifestVersion": 1,
+	"name": "ActivityPub",
+	"namespace": "Base3\\ActivityPub",
+	"version": "5.0.0",
+	"description": "ActivityPub discovery and federation endpoints.",
+	"repository": "https://github.com/ddbase3/ActivityPub",
+	"dependencies": {
+		"CoreFoundation": ">=5.0.0"
+	}
+}

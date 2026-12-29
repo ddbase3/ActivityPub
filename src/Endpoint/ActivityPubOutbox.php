@@ -1,10 +1,18 @@
 <?php declare(strict_types=1);
 
-namespace ActivityPub\Endpoint;
+/***************************************************************
+ * This file is part of ActivityPub for BASE3 Framework.
+ * Developed by Daniel Dahme
+ * Licensed under GPL-3.0
+ * https://base3.de
+ * https://github.com/ddbase3/ActivityPub
+ ***************************************************************/
 
-use Base3\Database\Api\IDatabase;
-use Base3\Logger\Api\ILogger;
-use ActivityPub\Api\IActivityPubEndpoint;
+namespace Base3\ActivityPub\Endpoint;
+
+use Base3\CoreFoundation\Database\Api\IDatabase;
+use Base3\CoreFoundation\Logger\Api\ILogger;
+use Base3\ActivityPub\Api\IActivityPubEndpoint;
 
 /**
  * ActivityPub Outbox endpoint.
@@ -31,7 +39,7 @@ final class ActivityPubOutbox implements IActivityPubEndpoint {
 		$actorName = null;
 		$path = $_SERVER['REQUEST_URI'] ?? '';
 		if (preg_match('#^/users/([^/]+)/outbox#', $path, $m)) {
-			$actorName = $m[1];
+			$actorName = rawurldecode($m[1]);
 		}
 		if (!$actorName) {
 			header('HTTP/1.0 400 Bad Request');
@@ -44,10 +52,9 @@ final class ActivityPubOutbox implements IActivityPubEndpoint {
 		$this->database->connect();
 		$actorNameEsc = $this->database->escape($actorName);
 		$localActor = $this->database->singleQuery("
-			SELECT id, uri 
-			FROM actors 
-			WHERE uri LIKE '%/actor/$actorNameEsc'
-			   OR uri LIKE '%/users/$actorNameEsc'
+			SELECT a.id, a.uri
+			FROM actors a JOIN users u ON u.id = a.userId
+			WHERE u.username = '$actorNameEsc' AND u.isPrivate = 0
 		");
 
 		if (!$localActor) {
@@ -61,7 +68,7 @@ final class ActivityPubOutbox implements IActivityPubEndpoint {
 		$row = $this->database->singleQuery("
 			SELECT COUNT(*) AS cnt 
 			FROM objects 
-			WHERE actorId = $localActorId
+			WHERE actorId = $localActorId AND visibility = 'public'
 		");
 		$totalItems = (int)$row['cnt'];
 

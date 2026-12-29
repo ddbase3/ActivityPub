@@ -1,10 +1,18 @@
 <?php declare(strict_types=1);
 
-namespace ActivityPub\Endpoint;
+/***************************************************************
+ * This file is part of ActivityPub for BASE3 Framework.
+ * Developed by Daniel Dahme
+ * Licensed under GPL-3.0
+ * https://base3.de
+ * https://github.com/ddbase3/ActivityPub
+ ***************************************************************/
 
-use Base3\Logger\Api\ILogger;
-use Base3\Database\Api\IDatabase;
-use ActivityPub\Api\IActivityPubEndpoint;
+namespace Base3\ActivityPub\Endpoint;
+
+use Base3\CoreFoundation\Logger\Api\ILogger;
+use Base3\CoreFoundation\Database\Api\IDatabase;
+use Base3\ActivityPub\Api\IActivityPubEndpoint;
 
 /**
  * ActivityPub Followers endpoint.
@@ -28,7 +36,7 @@ final class ActivityPubFollowers implements IActivityPubEndpoint {
 		$actorName = null;
 		$path = $_SERVER['REQUEST_URI'] ?? '';
 		if (preg_match('#^/users/([^/]+)/followers#', $path, $m)) {
-			$actorName = $m[1];
+			$actorName = rawurldecode($m[1]);
 		}
 		if (!$actorName) {
 			header('HTTP/1.0 400 Bad Request');
@@ -41,7 +49,7 @@ final class ActivityPubFollowers implements IActivityPubEndpoint {
 		$this->database->connect();
 		$actorNameEsc = $this->database->escape($actorName);
 		$localActor = $this->database->singleQuery("
-			SELECT id, uri FROM actors WHERE uri LIKE '%/users/$actorNameEsc'
+			SELECT a.id, a.uri FROM actors a JOIN users u ON u.id = a.userId WHERE u.username = '$actorNameEsc'
 		");
 
 		if (!$localActor) {
