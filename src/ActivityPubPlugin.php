@@ -16,6 +16,7 @@ use Base3\ActivityPub\Api\IActivityPubAccountService;
 use Base3\ActivityPub\Api\IActivityPubEndpoint;
 use Base3\ActivityPub\Api\IActivityPubKeyService;
 use Base3\ActivityPub\Api\IActivityPubTransport;
+use Base3\ActivityPub\Api\IActivityPubRepository;
 use Base3\ActivityPub\Endpoint\ActivityPubEndpoint;
 use Base3\ActivityPub\Federation\ActivityPubInboxService;
 use Base3\ActivityPub\Federation\ActivityPubSignatureVerifier;
@@ -32,6 +33,8 @@ use Base3\CoreFoundation\Api\IClassMap;
 use Base3\CoreFoundation\Api\IContainer;
 use Base3\CoreFoundation\Api\IPlugin;
 use Base3\CoreFoundation\Api\IRequest;
+use Base3\CoreFoundation\Api\IMvcView;
+use Base3\CoreFoundation\Translation\Api\ITranslation;
 use Base3\CoreFoundation\Configuration\Api\IConfiguration;
 use Base3\CoreFoundation\Database\Api\IDatabase;
 use Base3\CoreFoundation\Logger\Api\ILogger;
@@ -49,14 +52,15 @@ final class ActivityPubPlugin implements IPlugin, ICheck {
 			->set(IActivityPubAccountService::class, fn($c) => new ActivityPubAccountService($c->get(IClassMap::class)), $flags)
 			->set(IActivityPubKeyService::class, fn($c) => new ActivityPubKeyService($c->get(IConfiguration::class)), $flags)
 			->set(ActivityPubUrl::class, fn($c) => new ActivityPubUrl($c->get(IConfiguration::class)), $flags)
-			->set(ActivityPubDocuments::class, fn($c) => new ActivityPubDocuments($c->get(ActivityPubUrl::class), $c->get(IActivityPubKeyService::class)), $flags)
-			->set(ActivityPubRepository::class, fn($c) => new ActivityPubRepository($c->get(IDatabase::class)), $flags)
+			->set(ActivityPubDocuments::class, fn($c) => new ActivityPubDocuments($c->get(ActivityPubUrl::class), $c->get(IActivityPubKeyService::class), $c->get(IActivityPubRepository::class), $c->get(IActivityPubAccountService::class)), $flags)
+			->set(IActivityPubRepository::class, fn($c) => new ActivityPubRepository($c->get(IDatabase::class)), $flags)
+			->set(ActivityPubRepository::class, IActivityPubRepository::class, IContainer::ALIAS | IContainer::NOOVERWRITE)
 			->set(IActivityPubTransport::class, fn($c) => new ActivityPubTransport($c->get(ActivityPubUrl::class), $c->get(IActivityPubKeyService::class)), $flags)
 			->set(ActivityPubSignatureVerifier::class, fn($c) => new ActivityPubSignatureVerifier($c->get(IActivityPubTransport::class), $c->get(ActivityPubUrl::class)), $flags)
-			->set(ActivityPubInboxService::class, fn($c) => new ActivityPubInboxService($c->get(IActivityPubAccountService::class), $c->get(ActivityPubUrl::class), $c->get(ActivityPubSignatureVerifier::class), $c->get(ActivityPubRepository::class), $c->get(ActivityPubDocuments::class)), $flags)
-			->set(ActivityPubPublicationService::class, fn($c) => new ActivityPubPublicationService($c->get(IActivityPubAccountService::class), $c->get(IActivityPubKeyService::class), $c->get(ActivityPubDocuments::class), $c->get(ActivityPubRepository::class), $c->get(ActivityPubUrl::class)), $flags)
-			->set(ActivityPubWorkService::class, fn($c) => new ActivityPubWorkService($c->get(ActivityPubPublicationService::class), $c->get(ActivityPubRepository::class), $c->get(IActivityPubTransport::class), $c->get(IStateStore::class)), $flags)
-			->set(IActivityPubEndpoint::class, fn($c) => new ActivityPubEndpoint($c->get(IRequest::class), $c->get(IActivityPubAccountService::class), $c->get(ActivityPubRepository::class), $c->get(ActivityPubUrl::class), $c->get(ActivityPubDocuments::class), $c->get(ActivityPubInboxService::class), $c->get(ILogger::class)), $flags);
+			->set(ActivityPubInboxService::class, fn($c) => new ActivityPubInboxService($c->get(IActivityPubAccountService::class), $c->get(ActivityPubUrl::class), $c->get(ActivityPubSignatureVerifier::class), $c->get(IActivityPubRepository::class), $c->get(ActivityPubDocuments::class)), $flags)
+			->set(ActivityPubPublicationService::class, fn($c) => new ActivityPubPublicationService($c->get(IActivityPubAccountService::class), $c->get(IActivityPubKeyService::class), $c->get(ActivityPubDocuments::class), $c->get(IActivityPubRepository::class), $c->get(ActivityPubUrl::class), $c->get(IStateStore::class)), $flags)
+			->set(ActivityPubWorkService::class, fn($c) => new ActivityPubWorkService($c->get(ActivityPubPublicationService::class), $c->get(IActivityPubRepository::class), $c->get(IActivityPubTransport::class), $c->get(IStateStore::class), $c->get(IActivityPubAccountService::class), $c->get(ActivityPubDocuments::class)), $flags)
+			->set(IActivityPubEndpoint::class, fn($c) => new ActivityPubEndpoint($c->get(IRequest::class), $c->get(IActivityPubAccountService::class), $c->get(IActivityPubRepository::class), $c->get(ActivityPubUrl::class), $c->get(ActivityPubDocuments::class), $c->get(ActivityPubInboxService::class), $c->get(ILogger::class), $c->get(IMvcView::class), $c->get(ITranslation::class)), $flags);
 	}
 
 	public function checkDependencies() {

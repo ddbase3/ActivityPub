@@ -22,10 +22,12 @@ final class ActivityPubSignatureVerifier {
 	public function __construct(private readonly IActivityPubTransport $transport, private readonly ActivityPubUrl $url) {}
 
 	/** Verifies raw request bytes and binding to the exact remote actor. No inbound activity is trusted before this returns.
+	 * @param int|null $signedAt Receives the verified absolute HTTP Date in epoch seconds; null on failure.
 	 * @return array Verified actor document.
 	 * @throws ProtocolException Invalid signatures or unavailable remote keys.
 	 */
-	public function verify(string $local, string $actor, string $target, array $server, string $body): array {
+	public function verify(string $local, string $actor, string $target, array $server, string $body, ?int &$signedAt = null): array {
+		$signedAt = null;
 		$this->checkActorUri($actor);
 		$header = $server['HTTP_SIGNATURE'] ?? '';
 		if (!is_string($header) || strlen($header) > 16384) throw new ProtocolException(401, 'invalid_signature');
@@ -38,8 +40,11 @@ final class ActivityPubSignatureVerifier {
 		$date = $server['HTTP_DATE'] ?? '';
 		$digest = $server['HTTP_DIGEST'] ?? '';
 		if (!is_string($host) || strtolower($host) !== strtolower($this->url->host()) || !is_string($date) || !is_string($digest)) throw new ProtocolException(401, 'invalid_signed_headers');
+		// A signed relative Date ("now" or "today") would be replayable indefinitely.
+		if (!preg_match('/^[A-Za-z]{3}, [0-9]{2} [A-Za-z]{3} [0-9]{4} [0-9]{2}:[0-9]{2}:[0-9]{2} GMT$/D', $date)) throw new ProtocolException(401, 'invalid_signed_headers');
 		$when = strtotime($date);
-		if ($when === false || abs(time() - $when) > 300) throw new ProtocolException(401, 'signature_expired');
+		if ($when === false || gmdate('D, d M Y H:i:s', $when) . ' GMT' !== $date) throw new ProtocolException(401, 'invalid_signed_headers');
+		if (abs(time() - $when) > 300) throw new ProtocolException(401, 'signature_expired');
 		if (!preg_match('/^SHA-256=([A-Za-z0-9+\/=]+)$/iD', $digest, $d)
 			|| !hash_equals(hash('sha256', $body, true), (string)base64_decode($d[1], true))) throw new ProtocolException(401, 'digest_mismatch');
 		$lines = [];
@@ -72,7 +77,10 @@ final class ActivityPubSignatureVerifier {
 			if ($public === false) continue;
 			$details = openssl_pkey_get_details($public);
 			if (!$details || $details['type'] !== OPENSSL_KEYTYPE_RSA || $details['bits'] < 2048 || $details['bits'] > 8192) continue;
-			if (openssl_verify(implode("\n", $lines), $signature, $public, OPENSSL_ALGO_SHA256) === 1) return $document;
+			if (openssl_verify(implode("\n", $lines), $signature, $public, OPENSSL_ALGO_SHA256) === 1) {
+				$signedAt = $when;
+				return $document;
+			}
 		}
 		throw new ProtocolException(401, 'signature_verification_failed');
 	}

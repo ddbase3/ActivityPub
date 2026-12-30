@@ -14,6 +14,7 @@ namespace Base3\ActivityPub\Route;
 
 use Base3\CoreFoundation\Route\Api\IRoute;
 use Base3\ActivityPub\Api\IActivityPubEndpoint;
+use Base3\ActivityPub\Service\ActivityPubHashtags;
 
 final class ActivityPubRoute implements IRoute {
 
@@ -21,6 +22,11 @@ final class ActivityPubRoute implements IRoute {
 
 	public function match(string $path): ?array {
 		$path = explode('?', $path, 2)[0];
+		if (str_starts_with($path, '/ap/tags/')) {
+			$segment = substr($path, strlen('/ap/tags/'));
+			$key = strlen($segment) <= 960 ? ActivityPubHashtags::key(rawurldecode($segment)) : null;
+			return ['ap'=>'hashtag','tag'=>$key];
+		}
 		if ($path === '/.well-known/webfinger') return ['ap' => 'webfinger'];
 		if ($path === '/.well-known/nodeinfo') return ['ap' => 'nodeinfowellknown'];
 		if (preg_match('#^/nodeinfo/(2\.[01])$#D', $path, $m)) return ['ap' => 'nodeinfo', 'version' => $m[1]];

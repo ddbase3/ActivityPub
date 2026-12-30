@@ -14,6 +14,7 @@ namespace Base3\ActivityPub\Test;
 use Base3\ActivityPub\Api\IActivityPubAccountService;
 use Base3\ActivityPub\Api\IActivityPubKeyService;
 use Base3\ActivityPub\Api\IActivityPubTransport;
+use Base3\ActivityPub\Api\IActivityPubRepository;
 use Base3\ActivityPub\Federation\ActivityPubInboxService;
 use Base3\ActivityPub\Federation\ActivityPubSignatureVerifier;
 use Base3\ActivityPub\Federation\ActivityPubTransport;
@@ -25,6 +26,7 @@ use Base3\ActivityPub\Service\ProtocolException;
 use Base3\CommunicationFoundation\Api\ICommunicationAccountProvider;
 use Base3\CommunicationFoundation\Api\ICommunicationPostProvider;
 use Base3\CommunicationFoundation\Model\CommunicationAccount;
+use Base3\CommunicationFoundation\Dto\CommunicationAccountMetadata;
 use Base3\CommunicationFoundation\Model\CommunicationPost;
 use Base3\CommunicationFoundation\Model\CommunicationPostMedia;
 use Base3\CommunicationFoundation\Model\CommunicationPublishedPost;
@@ -57,23 +59,30 @@ final class ActivityPubProtocolTest extends TestCase {
 		$post = new CommunicationPublishedPost('01', 'alice', $content, $date, null, true);
 		$future = new CommunicationPublishedPost('02', 'alice', $content, new DateTimeImmutable('2099-01-01'));
 		$accountProvider = $this->createMock(ICommunicationAccountProvider::class);
-		$accountProvider->method('getAccounts')->willReturn([$account]);
+		$accountProvider->method('getAccount')->with('alice')->willReturn($account);
+		$accountProvider->expects(self::never())->method('getAccounts');
+		$accountProvider->method('getAccountMetadata')->with('alice')->willReturn(new CommunicationAccountMetadata(['ballet']));
 		$postProvider = $this->createMock(ICommunicationPostProvider::class);
 		$postProvider->method('getPosts')->with('alice')->willReturn([$future, $post]);
+		$postProvider->method('getPost')->with('alice', '01')->willReturn($post);
 		$map = $this->createMock(IClassMap::class);
 		$map->method('getInstancesByInterface')->willReturnMap([[ICommunicationAccountProvider::class, [$accountProvider]], [ICommunicationPostProvider::class, [$postProvider]]]);
 		$catalog = new ActivityPubAccountService($map);
 		self::assertSame($account, $catalog->getAccount('alice'));
 		self::assertSame(['01' => $post], $catalog->getPosts('alice'));
+		self::assertSame($post, $catalog->getPost('alice', '01'));
 		self::assertTrue($post->isFeatured());
 		[, $public] = $this->keyPair();
 		$keys = $this->createMock(IActivityPubKeyService::class);
 		$keys->method('getPublicKeyPem')->with('alice')->willReturn($public);
-		$docs = new ActivityPubDocuments($this->url(), $keys);
+		$docs = new ActivityPubDocuments($this->url(), $keys, $this->createMock(IActivityPubRepository::class), $catalog);
 		$actor = $docs->actor($account);
 		self::assertSame('https://local.example/users/alice', $actor['id']);
 		self::assertSame($actor['id'], $actor['publicKey']['owner']);
 		self::assertStringNotContainsString('<script>', $actor['summary']);
+		self::assertSame('#ballet',$actor['tag'][0]['name']);
+		self::assertStringStartsWith('#ballet ',strip_tags($actor['summary']));
+		self::assertSame([], $actor['attachment']);
 		$note = $docs->note($post);
 		self::assertSame('https://local.example/ap/objects/alice.01', $note['id']);
 		self::assertSame([$actor['id'] . '/followers'], $note['cc']);
@@ -81,6 +90,65 @@ final class ActivityPubProtocolTest extends TestCase {
 		self::assertSame('Alt text', $note['attachment'][0]['name']);
 		self::assertStringNotContainsString('<img', $note['content']);
 		self::assertSame($note, $docs->create($note)['object']);
+	}
+
+
+	public function testEditorialTagsOnlyMentionPreparedPublicAccountsAndStableRevision(): void {
+		$repo = $this->createMock(IActivityPubRepository::class);
+		$repo->method('publication')->willReturnMap([
+			['gallery_b',['active'=>1,'retired'=>0,'source_id'=>null,'handle'=>'ballerina']],
+			['gallery_c',['active'=>0,'retired'=>0,'source_id'=>null,'handle'=>'private']],
+			['gallery_d',['active'=>1,'retired'=>1,'source_id'=>null,'handle'=>'retired']],
+			['gallery_e',null]
+		]);
+		$date = new DateTimeImmutable('2025-01-01T10:00:00Z');
+		$post = new CommunicationPublishedPost('01','contourz',new CommunicationPost('Ballet','Caption',null,['balletphotography','ballerina','ballet','#Ballet','bad/tag']),
+			$date,null,false,'xrm:photo','/v/photo',['gallery_b','gallery_c','gallery_d','gallery_e']);
+		$docs = new ActivityPubDocuments($this->url(),$this->createMock(IActivityPubKeyService::class),$repo,$this->createStub(IActivityPubAccountService::class));
+		$raw = $docs->note($post);
+		self::assertSame([
+			['type'=>'Hashtag','name'=>'#balletphotography','href'=>'https://local.example/ap/tags/balletphotography'],
+			['type'=>'Hashtag','name'=>'#ballerina','href'=>'https://local.example/ap/tags/ballerina'],
+			['type'=>'Hashtag','name'=>'#ballet','href'=>'https://local.example/ap/tags/ballet'],
+			['type'=>'Mention','href'=>'https://local.example/users/gallery_b','name'=>'@ballerina@local.example']
+		],$raw['tag']);
+		self::assertStringContainsString('#balletphotography #ballerina #ballet',strip_tags($raw['content']));
+		foreach (array_slice($raw['tag'],0,3) as $hashtag) {
+			self::assertStringContainsString('<a href="'.$hashtag['href'].'" class="mention hashtag" rel="tag">#<span>'.substr($hashtag['name'],1).'</span></a>',$raw['content']);
+		}
+		self::assertContains(['Hashtag'=>ActivityPubDocuments::AS.'#Hashtag'],$docs->create($raw)['@context']);
+		self::assertStringContainsString('https://local.example/users/gallery_b',$raw['content']);
+		self::assertStringNotContainsString('@private',$raw['content']);
+		self::assertStringNotContainsString('@retired',$raw['content']);
+		$row = ['revision'=>2,'revision_time'=>1760000000];
+		$wire = $docs->note($post,null,$row);
+		self::assertSame(gmdate('c',1760000000),$wire['updated']);
+		self::assertSame($raw['id'],$wire['id']);
+		self::assertSame($wire,$docs->withRevision($raw,2,1760000000));
+		self::assertSame($wire,$docs->note($post,null,$row));
+		self::assertArrayNotHasKey('updated',$raw);
+	}
+
+	public function testSharedPhotoHasDistinctPublicationUrls(): void {
+		$date = new DateTimeImmutable('2025-01-01T10:00:00Z');
+		$photo = new CommunicationPost('Photo', 'Caption', '/v/photo', ['ballet'], [new CommunicationPostMedia('/image.jpg', 'image', 'image/jpeg')]);
+		$master = new CommunicationPublishedPost('01', 'contourz', $photo, $date, null, false, 'xrm:photo', '/v/photo');
+		$gallery = new CommunicationPublishedPost('01', 'alana', $photo, $date, null, false, 'xrm:photo', '/v/photo');
+		$docs = new ActivityPubDocuments($this->url(), $this->createMock(IActivityPubKeyService::class), $this->createMock(IActivityPubRepository::class), $this->createStub(IActivityPubAccountService::class));
+		$a = $docs->note($master);
+		$b = $docs->note($gallery);
+		self::assertSame($master->getContentId(), $gallery->getContentId());
+		self::assertSame($master->getPublicUrl(), $gallery->getPublicUrl());
+		self::assertSame('https://local.example/ap/objects/contourz.01', $a['id']);
+		self::assertSame('https://local.example/ap/objects/alana.01', $b['id']);
+		self::assertSame($a['id'], $a['url']);
+		self::assertSame($b['id'], $b['url']);
+		self::assertNotSame($a['url'], $b['url']);
+		self::assertSame($a['attachment'], $b['attachment']);
+		self::assertStringContainsString('href="https://local.example/v/photo"', $a['content']);
+		self::assertStringContainsString('href="https://local.example/v/photo"', $b['content']);
+		self::assertSame($b, $docs->create($b)['object']);
+		self::assertSame('https://local.example/ap/objects/alana.new_occurrence', $docs->note($gallery, 'new_occurrence')['url']);
 	}
 
 	public function testDuplicateProviderIdentityIsRejected(): void {
@@ -110,13 +178,28 @@ final class ActivityPubProtocolTest extends TestCase {
 		$server = [];
 		foreach ($headers as $name => $value) $server['HTTP_' . strtoupper(str_replace('-', '_', $name))] = $value;
 		$verifier = new ActivityPubSignatureVerifier($network, $localUrl);
-		self::assertSame($document, $verifier->verify('alice', $actor, $target, $server, $body));
+		$signedAt = null;
+		self::assertSame($document, $verifier->verify('alice', $actor, $target, $server, $body, $signedAt));
+		self::assertSame(strtotime($server['HTTP_DATE']), $signedAt);
 		try {
 			$verifier->verify('alice', $actor, $target, $server, $body . ' ');
 			self::fail('Tampered body accepted.');
 		} catch (ProtocolException $e) {
 			self::assertSame(401, $e->status);
 			self::assertSame('digest_mismatch', $e->getMessage());
+		}
+		// Even a correctly signed relative Date must never act as a fresh transition.
+		$server['HTTP_DATE'] = 'now';
+		$signing = '(request-target): post ' . $target . "\nhost: " . $server['HTTP_HOST'] . "\ndate: now\ndigest: " . $server['HTTP_DIGEST'];
+		self::assertTrue(openssl_sign($signing, $signature, $private, OPENSSL_ALGO_SHA256));
+		$server['HTTP_SIGNATURE'] = 'keyId="' . $actor . '#main-key",algorithm="rsa-sha256",headers="(request-target) host date digest",signature="' . base64_encode($signature) . '"';
+		try {
+			$verifier->verify('alice', $actor, $target, $server, $body, $signedAt);
+			self::fail('Relative signed Date accepted.');
+		} catch (ProtocolException $e) {
+			self::assertSame(401, $e->status);
+			self::assertSame('invalid_signed_headers', $e->getMessage());
+			self::assertNull($signedAt);
 		}
 	}
 
@@ -133,7 +216,7 @@ final class ActivityPubProtocolTest extends TestCase {
 		$network->expects(self::never())->method('getActor');
 		$url = $this->url();
 		$inbox = new ActivityPubInboxService($catalog, $url, new ActivityPubSignatureVerifier($network, $url),
-			new ActivityPubRepository($db), new ActivityPubDocuments($url, $this->createMock(IActivityPubKeyService::class)));
+			new ActivityPubRepository($db), new ActivityPubDocuments($url, $this->createMock(IActivityPubKeyService::class), $this->createMock(IActivityPubRepository::class), $this->createStub(IActivityPubAccountService::class)));
 		try {
 			$inbox->receive('alice', '/users/alice/inbox', [], '{"id":"https://remote.example/users/bob#follows/1","actor":"https://remote.example/users/bob","type":"Follow","object":"https://local.example/users/alice"}');
 			self::fail('Unsigned Follow accepted.');

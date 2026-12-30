@@ -2,12 +2,12 @@
 	"manifestVersion": 1,
 	"name": "ActivityPub",
 	"namespace": "Base3\\ActivityPub",
-	"version": "5.1.0",
+	"version": "5.4.1",
 	"description": "Provider-backed ActivityPub server and federation.",
 	"license": "GPL-3.0-or-later",
 	"repository": "https://github.com/ddbase3/ActivityPub",
 	"dependencies": {
 		"CoreFoundation": ">=5.1.16",
-		"CommunicationFoundation": ">=5.1.0"
+		"CommunicationFoundation": ">=5.4.0"
 	}
 }

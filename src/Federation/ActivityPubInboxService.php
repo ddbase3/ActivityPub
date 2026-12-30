@@ -13,7 +13,7 @@ namespace Base3\ActivityPub\Federation;
 
 use Base3\ActivityPub\Api\IActivityPubAccountService;
 use Base3\ActivityPub\Service\ActivityPubDocuments;
-use Base3\ActivityPub\Service\ActivityPubRepository;
+use Base3\ActivityPub\Api\IActivityPubRepository;
 use Base3\ActivityPub\Service\ActivityPubUrl;
 use Base3\ActivityPub\Service\ProtocolException;
 use JsonException;
@@ -25,13 +25,14 @@ final class ActivityPubInboxService {
 		private readonly IActivityPubAccountService $accounts,
 		private readonly ActivityPubUrl $url,
 		private readonly ActivityPubSignatureVerifier $verifier,
-		private readonly ActivityPubRepository $repository,
+		private readonly IActivityPubRepository $repository,
 		private readonly ActivityPubDocuments $documents
 	) {}
 
 	/** Receives one signed activity for one local actor; all accepted effects and replay receipt commit together. */
 	public function receive(string $local, string $target, array $server, string $body): void {
-		if ($this->accounts->getAccount($local) === null || !(bool)($this->repository->publication($local)['active'] ?? false)) throw new ProtocolException(404, 'actor_not_found');
+		$actorRow = $this->repository->publication($local);
+		if (!$actorRow || (bool)($actorRow['retired'] ?? false)) throw new ProtocolException(404, 'actor_not_found');
 		if (strlen($body) > 262144) throw new ProtocolException(413, 'activity_too_large');
 		try { $activity = json_decode($body, true, 48, JSON_THROW_ON_ERROR); }
 		catch (JsonException) { throw new ProtocolException(400, 'invalid_json'); }
@@ -43,38 +44,45 @@ final class ActivityPubInboxService {
 			throw new ProtocolException(400, 'invalid_activity_identity');
 		}
 		if (!in_array($type, ['Follow','Undo','Like','Create','Update','Delete'], true)) throw new ProtocolException(422, 'unsupported_activity');
-		$document = $this->verifier->verify($local, $actor, $target, $server, $body);
+		$allowPaused = in_array($type, ['Undo','Delete'], true);
+		if (!$allowPaused && (!(bool)$actorRow['active'] || $this->accounts->getAccount($local) === null)) throw new ProtocolException(410, 'actor_unavailable');
+		$signedAt = null;
+		$document = $this->verifier->verify($local, $actor, $target, $server, $body, $signedAt);
 		$object = $activity['object'] ?? null;
 		$objectId = $this->id($object);
 		if ($objectId === null) throw new ProtocolException(400, 'missing_object');
 		$actorUri = $this->url->actor($local);
-		$this->repository->transaction(function() use ($local, $actor, $id, $type, $body, $object, $objectId, $activity, $document, $actorUri) {
-			if (!$this->repository->lockActiveActor($local)) throw new ProtocolException(410, 'actor_withdrawn');
-			if (!$this->repository->recordReceipt($local, $actor, $id, hash('sha256', ActivityPubDocuments::json($activity)))) return;
+		$this->repository->transaction(function() use ($local, $actor, $id, $type, $body, $object, $objectId, $activity, $document, $actorUri, $allowPaused, $signedAt) {
+			if (!$this->repository->lockActiveActor($local, $allowPaused) || (!$allowPaused && $this->accounts->getAccount($local) === null)) throw new ProtocolException(410, 'actor_withdrawn');
+			$firstReceipt = $this->repository->recordReceipt($local, $actor, $id, hash('sha256', ActivityPubDocuments::json($activity)));
+			if (!$firstReceipt && !in_array($type, ['Follow','Undo'], true)) return;
 			switch ($type) {
 				case 'Follow':
 					if ($objectId !== $actorUri) throw new ProtocolException(403, 'wrong_recipient');
 					$inbox = $document['inbox'] ?? null;
 					if (!is_string($inbox) || str_contains($inbox, '#') || !$this->sameOrigin($actor, $inbox)) throw new ProtocolException(422, 'invalid_remote_inbox');
-					$first = !$this->repository->isFollowing($local, $actor);
-					$this->repository->follow($local, $actor, $inbox, $id);
-					$acceptId = $actorUri . '/accept/' . hash('sha256', $actor . "\n" . $id);
-					$accept = ['@context' => ActivityPubDocuments::CONTEXT, 'id' => $acceptId, 'type' => 'Accept', 'actor' => $actorUri,
-						'to' => [$actor], 'object' => ['id' => $id, 'type' => 'Follow', 'actor' => $actor, 'object' => $actorUri]];
-					$this->repository->enqueue($local, $actor, $inbox, $accept, '', $id);
-					// A bounded replay of current public posts after Accept helps a new follower discover the gallery.
-					if ($first) {
-						foreach (array_reverse(array_slice($this->accounts->getPosts($local), 0, 20, true)) as $post) {
-							if (!$this->isLocalPost($local, $this->url->object($local, $post->getId()))) continue;
-							$this->repository->enqueue($local, $actor, $inbox, $this->documents->create($this->documents->note($post)), $local . '.' . $post->getId());
-						}
-					}
+					if (!$this->repository->follow($local, $actor, $inbox, $id, $signedAt)) break;
+					$accept = $this->documents->accept($local, $actor, $id, $signedAt);
+					$this->repository->enqueue($local, $actor, $inbox, $accept, '', ActivityPubDocuments::followReference($id, $signedAt));
+					// The Follow row schedules backfill in the existing delivery worker.
+					// Accept was queued first; no gallery enumeration runs in the inbox.
 					break;
 				case 'Undo':
 					if (is_array($object) && isset($object['actor']) && $this->id($object['actor']) !== $actor) throw new ProtocolException(403, 'actor_mismatch');
-					// Both operations are scoped to this verified actor and exact original ID.
-					$this->repository->undoFollow($local, $actor, $objectId);
-					$this->repository->undoLike($local, $actor, $objectId);
+					$objectType = is_array($object) ? ($object['type'] ?? null) : null;
+					if ($objectType === 'Follow') {
+						if ((isset($object['object']) && $this->id($object['object']) !== $actorUri) ||
+							$objectId === $id || !$this->sameOrigin($actor, $objectId)) throw new ProtocolException(403, 'wrong_recipient');
+						// Only a complete, verified embedded Follow can order an already absent relation.
+						$explicit = isset($object['actor'], $object['object']);
+						$this->repository->undoFollow($local, $actor, $objectId, $id, $signedAt, $explicit);
+					} else {
+						// An untyped reference can undo only the matching active Follow.
+						if ($objectType === null && $this->sameOrigin($actor, $objectId) && $objectId !== $id) {
+							$this->repository->undoFollow($local, $actor, $objectId, $id, $signedAt);
+						}
+						if ($firstReceipt && ($objectType === 'Like' || $objectType === null)) $this->repository->undoLike($local, $actor, $objectId);
+					}
 					break;
 				case 'Like':
 					if (!$this->isLocalPost($local, $objectId)) throw new ProtocolException(404, 'post_not_found');
@@ -88,6 +96,7 @@ final class ActivityPubInboxService {
 					$recipients = array_unique(array_merge($this->recipients($activity), $this->recipients($object)));
 					$direct = in_array($actorUri, $recipients, true) && !in_array(ActivityPubDocuments::PUBLIC, $recipients, true);
 					$isReply = $reply !== null && $this->isLocalPost($local, $reply);
+					if (!$direct && $reply !== null && $this->url->parseObject($reply) !== null && !$isReply) throw new ProtocolException(404, 'post_not_found');
 					if (!$direct && !($isReply && in_array(ActivityPubDocuments::PUBLIC, $recipients, true)) && !in_array($actorUri, $recipients, true)) throw new ProtocolException(403, 'wrong_recipient');
 					$content = $object['content'] ?? '';
 					if (!is_string($content) || strlen($content) > 65536) throw new ProtocolException(422, 'invalid_message');
@@ -131,8 +140,8 @@ final class ActivityPubInboxService {
 
 	private function isLocalPost(string $local, string $id): bool {
 		$identity = $this->url->parseObject($id);
-		if ($identity === null || $identity[0] !== $local || !isset($this->accounts->getPosts($local)[$identity[1]])) return false;
+		if ($identity === null || $identity[0] !== $local) return false;
 		$row = $this->repository->publication($local . '.' . $identity[1]);
-		return $row !== null && (bool)$row['active'];
+		return $row !== null && (bool)$row['active'] && $row['source_id'] !== null && $this->accounts->getPost($local, $row['source_id']) !== null;
 	}
 }

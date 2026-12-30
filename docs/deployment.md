@@ -1,4 +1,9 @@
-# First milestone deployment
+# First milestone deployment (demo)
+
+For existing 5.1 installations upgrading to 5.2, preserve all keys and data.
+Apply the additive identity/backfill migration through normal bootstrap and
+remove the obsolete database test with install/remove-obsolete-tests.sh.
+For Contourz use [contourz-deployment.md](contourz-deployment.md).
 
 Run in the BASE3 document root, as the same site user as PHP-FPM (not root for PHP commands). Make a file/database backup in a private location before changes. Confirm working tree status. Do not copy this patch to unrelated BASE3 installations.
 
@@ -55,7 +60,7 @@ php index.php --name=activitypubmaintenance --out=json --action=status
 php plugin/ActivityPub/test/verify-http.php https://base3.de
 ```
 
-First prepare should show {"active":12,"changed":12,"withdrawn":0} for a fresh federation schema. Subsequent prepare should show changed:0. Status should show landscapes, ballet, demonews, each with 3 posts, key_ready:true, prepared:true.
+First prepare should show active:12, changed:12, withdrawn:0 for a fresh demo federation schema (5.2 additionally reports processed_accounts and remaining). Subsequent prepare should show changed:0. Status should show landscapes, ballet, demonews, each with 3 posts, key_ready:true, prepared:true.
 
 ```sql
 SHOW TABLES LIKE 'base3_activitypub_%';
@@ -72,6 +77,6 @@ If the existing BASE3 masterworker already runs on this website, use that existi
 * * * * * cd /usr/home/dahmet/pages/html/base3.de/httpdocs && php index.php --name=activitypubmaintenance --out=json --action=prepare && php index.php --name=activitypubmaintenance --out=json --action=deliver
 ```
 
-For the first external test, search from Mastodon and Pixelfed: @landscapes@base3.de, @ballet@base3.de, @demonews@base3.de. Try a direct Note URL too: https://base3.de/ap/objects/ballet.02. Follow one account, then run deliver and status. Repeat deliver if required to drain due queue. Expect Accept first, then 3 Create activities. Try Like/Undo, an addressed private mention, a reply, and Unfollow. Inspect CLI messages locally, not in public logs. Check each test separately and send actual HTTP statuses, redacted job status and remote UI observations. A remote server's UI can show only posts it has fetched/accepted; this cannot be promised by server-side tests.
+For the first external test, search from Mastodon and Pixelfed: @landscapes@base3.de, @ballet@base3.de, @demonews@base3.de. Try a direct Note URL too: https://base3.de/ap/objects/ballet.02. Follow one account, then run deliver and status. Repeat deliver if required to drain due queue. Expect Accept first, then 3 Create activities, with bounded backfill in the delivery job. Try Like/Undo, an addressed private mention, a reply, and Unfollow. Inspect CLI messages locally, not in public logs. Check each test separately and send actual HTTP statuses, redacted job status and remote UI observations. A remote server's UI can show only posts it has fetched/accepted; this cannot be promised by server-side tests.
 
 The first live interop run is the final acceptance gate. Do not tag or publish releases before verifying.

@@ -35,7 +35,12 @@ final class ActivityPubMigrationProvider implements IDatabaseMigrationProvider {
 			new ActivityPubMigration002Receipt($db),
 			new ActivityPubMigration003Interaction($db),
 			new ActivityPubMigration004Publication($db),
-			new ActivityPubMigration005Delivery($db)
+			new ActivityPubMigration005Delivery($db),
+			new ActivityPubMigration006Identity($db),
+			new ActivityPubMigration007Backfill($db),
+			new ActivityPubMigration008RevisionTime($db),
+			new ActivityPubMigration009Hashtags($db),
+			new ActivityPubMigration010FollowTransitions($db)
 		];
 	}
 }

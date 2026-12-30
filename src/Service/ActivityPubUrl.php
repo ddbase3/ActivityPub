@@ -37,11 +37,27 @@ final class ActivityPubUrl {
 		return $this->base() . '/ap/objects/' . $actor . '.' . $post;
 	}
 
+	/** Canonical same-origin URI for a public hashtag collection. */
+	public function hashtag(string $key): string {
+		if (ActivityPubHashtags::key($key) !== $key) throw new RuntimeException('Invalid hashtag identifier.');
+		return $this->base() . '/ap/tags/' . rawurlencode($key);
+	}
+
 	/** @return array{string,string}|null */
 	public function parseObject(string $uri): ?array {
 		$prefix = $this->base() . '/ap/objects/';
 		if (!str_starts_with($uri, $prefix)) return null;
 		return preg_match('/^([a-z0-9_]{1,64})\.([a-z0-9_]{1,64})$/D', substr($uri, strlen($prefix)), $m) ? [$m[1], $m[2]] : null;
+	}
+
+	/** A human-readable page must be an HTTPS URL on the configured origin. */
+	public function publicPage(string $source, string $technical): string {
+		$url = $this->media($source);
+		if (!str_starts_with($url, $this->base() . '/') || $url === $technical
+			|| str_starts_with($url, $this->base() . '/users/') || str_starts_with($url, $this->base() . '/ap/objects/')) {
+			throw new RuntimeException('Invalid canonical public page.');
+		}
+		return $url;
 	}
 
 	public function media(string $source): string {
