@@ -16,6 +16,7 @@ use Base3\ActivityPub\Migration\ActivityPubMigration007Backfill;
 use Base3\ActivityPub\Migration\ActivityPubMigration008RevisionTime;
 use Base3\ActivityPub\Migration\ActivityPubMigration009Hashtags;
 use Base3\ActivityPub\Migration\ActivityPubMigration010FollowTransitions;
+use Base3\ActivityPub\Migration\ActivityPubMigration011DeliveryDiagnostics;
 use Base3\ActivityPub\Service\ActivityPubRepository;
 use Base3\CoreFoundation\Database\Api\IDatabase;
 use PHPUnit\Framework\TestCase;
@@ -37,7 +38,7 @@ final class ActivityPubMigrationTest extends TestCase {
 			if (preg_match('/^ALTER TABLE (\w+) ADD (?:UNIQUE )?KEY (\w+)/',$sql,$m)) $indexes[$m[1]][]=$m[2];
 			self::assertStringNotContainsString('DROP TABLE',$sql);
 		});
-		foreach ([new ActivityPubMigration006Identity($db),new ActivityPubMigration007Backfill($db),new ActivityPubMigration008RevisionTime($db),new ActivityPubMigration010FollowTransitions($db)] as $migration) {
+		foreach ([new ActivityPubMigration006Identity($db),new ActivityPubMigration007Backfill($db),new ActivityPubMigration008RevisionTime($db),new ActivityPubMigration010FollowTransitions($db),new ActivityPubMigration011DeliveryDiagnostics($db)] as $migration) {
 			$migration->up(); $once=count(array_filter($commands,static fn($s)=>str_starts_with($s,'ALTER TABLE')));
 			$migration->up(); self::assertSame($once,count(array_filter($commands,static fn($s)=>str_starts_with($s,'ALTER TABLE'))));
 		}
@@ -47,6 +48,7 @@ final class ActivityPubMigrationTest extends TestCase {
 		self::assertContains('actor_handle',$indexes['base3_activitypub_publication']);
 		self::assertContains('follow_signed_at',$cols['base3_activitypub_receipt']);
 		self::assertContains('follow_replay',$indexes['base3_activitypub_receipt']);
+		self::assertContains('last_http_status',$cols['base3_activitypub_delivery']);
 	}
 
 	public function testHashtagIndexMigrationIsRepeatableAndAdditive(): void {
@@ -111,4 +113,19 @@ final class ActivityPubMigrationTest extends TestCase {
 		self::assertSame(2,$summary['replies']);
 		self::assertCount(1,$summary['items']);
 	}
+	public function testSourceDeferralPreservesDeliveryAttemptBudget(): void {
+		$db=$this->createMock(IDatabase::class);
+		$db->method('escape')->willReturnArgument(0);
+		$db->method('isError')->willReturn(false);
+		$db->expects(self::once())->method('nonQuery')->willReturnCallback(static function($sql): void {
+			self::assertStringContainsString("status='retry'",$sql);
+			self::assertStringContainsString("last_error='source_unavailable'",$sql);
+			self::assertStringContainsString('last_http_status=NULL',$sql);
+			self::assertStringContainsString('attempts=GREATEST(attempts-1,0)',$sql);
+			self::assertStringNotContainsString("body=''",$sql);
+			self::assertStringContainsString("WHERE id=42 AND lease='lease' AND status='sending'",$sql);
+		});
+		(new ActivityPubRepository($db))->complete(['id'=>42,'lease'=>'lease','attempts'=>8],'retry',null,'source_unavailable');
+	}
+
 }

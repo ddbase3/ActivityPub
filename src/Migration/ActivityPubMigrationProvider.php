@@ -40,7 +40,8 @@ final class ActivityPubMigrationProvider implements IDatabaseMigrationProvider {
 			new ActivityPubMigration007Backfill($db),
 			new ActivityPubMigration008RevisionTime($db),
 			new ActivityPubMigration009Hashtags($db),
-			new ActivityPubMigration010FollowTransitions($db)
+			new ActivityPubMigration010FollowTransitions($db),
+			new ActivityPubMigration011DeliveryDiagnostics($db)
 		];
 	}
 }

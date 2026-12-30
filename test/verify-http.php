@@ -11,7 +11,7 @@
 
 if (PHP_SAPI !== 'cli') { http_response_code(403); exit; }
 $base = rtrim($argv[1] ?? '', '/');
-if (!preg_match('#^https://[a-zA-Z0-9.-]+$#D', $base)) { fwrite(STDERR, "Usage: php verify-http.php https://host [--editorial] [handle ...]\n"); exit(2); }
+if (!preg_match('#^https://[a-zA-Z0-9.-]+$#D', $base)) { fwrite(STDERR, "Usage: php verify-http.php https://host [--editorial|--discovery] [handle ...]\n"); exit(2); }
 
 function http(string $uri, ?string $post = null, string $accept = 'application/activity+json, application/jrd+json'): array {
 	$ch = curl_init($uri);
@@ -36,7 +36,8 @@ function document(string $uri, string $mime = 'application/activity+json'): arra
 try {
 	$host = parse_url($base, PHP_URL_HOST);
 	$editorial = in_array('--editorial',$argv,true);
-	$handles = array_values(array_filter(array_slice($argv,2),static fn($arg) => $arg !== '--editorial'));
+	$discovery = in_array('--discovery',$argv,true);
+	$handles = array_values(array_filter(array_slice($argv,2),static fn($arg) => !in_array($arg,['--editorial','--discovery'],true)));
 	$verifiedTagPages = [];
 	$noteUrls = [];
 	$demo = !$handles && !$editorial;
@@ -49,6 +50,11 @@ try {
 		$actor = document($actorUri);
 		check($actor['id'] === $actorUri && $actor['type'] === 'Person' && $actor['preferredUsername'] === $name, 'Actor mismatch');
 		check($actor['publicKey']['owner'] === $actorUri && openssl_pkey_get_public($actor['publicKey']['publicKeyPem']) !== false, 'Invalid public key');
+		if ($discovery) {
+			check(($actor['discoverable'] ?? false) === true, 'Actor is not discoverable');
+			echo "OK $name: discovery, actor identity and key (independent of posts and followers)\n";
+			continue;
+		}
 		$collection = document($actor['outbox']);
 		if ($demo) check($collection['totalItems'] === 3, 'Expected exactly 3 demo posts');
 		else if (!$editorial) check($collection['totalItems'] > 0, 'Pilot gallery has no prepared posts');

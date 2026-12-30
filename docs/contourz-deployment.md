@@ -31,8 +31,9 @@ No second test database or manual SQL seed is required. Check PHP >= 8.2,
 mysqli, openssl and curl, canonical [base] url and private [directories] data.
 Normal BASE3 bootstrap applies migrations 001-007 on the configured database.
 No change to the XRM token, native grants or private file access is needed.
-The project owns the source binding, route registration and .htaccess
-well-known rewrite. Preserve all existing unrelated rewrite rules.
+The project owns the source binding and route registration; the standalone
+framework owns the generic front-controller configuration (see stability-deployment.md).
+No protocol-specific webserver rewrite is required.
 
 ```sh
 php index.php --name=activitypubmaintenance --out=json --action=preview

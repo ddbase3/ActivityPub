@@ -113,3 +113,31 @@ The existing revision timestamp and delivery queue carry changes to existing
 followers under the same retention/access rules. No new tables, credential
 copies or notification recipients are added. Remote servers may retain
 prior documents, limit profile fields, or decline to apply an Update.
+
+## Operational diagnostics (5.4.2)
+
+Migration 011 adds technical attempt/result timestamps, numeric HTTP status and
+a bounded technical error code to the existing delivery rows. Historical
+delivery rows have null values for metadata not recorded at that time. The
+metadata follows the existing delivery retention and withdrawal provenance
+rules. It does not contain remote response bodies, signatures or keys.
+The existing BASE3 logger receives scope `activitypub.http` with request
+route, method, response code, validated local handle/identity where applicable,
+and technical failure classification; scope `activitypub.jobs` receives
+job outcomes and technical errors. No request bodies, remote recipient
+identities, source text, remote responses or IP addresses are included by
+these new logs. Existing logging retention and access controls apply;
+the operator must verify suitable retention and restrict exports.
+Latest job outcomes and times reside in the existing StateStore. The CLI
+diagnostic output includes public source identifiers and bounded ledger rows,
+without remote addresses or message contents. No public admin endpoint is added.
+
+The authorized administration reuses existing technical metadata and
+maintenance operations; no additional publication or private-message
+store exists. Its account inventory/export includes public account IDs,
+release status, aggregate ledger counters and revision timestamps, not
+private keys, individual recipient lists or message bodies. The explicit
+messages maintenance action still exposes the same bounded recent incoming
+message content to authorized administrators. Retention and deletion stay
+with the existing repository. The diagnostic logger failure is explicitly
+reported without remote response bodies or credentials.

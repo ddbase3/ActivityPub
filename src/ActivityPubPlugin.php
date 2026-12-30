@@ -23,6 +23,8 @@ use Base3\ActivityPub\Federation\ActivityPubSignatureVerifier;
 use Base3\ActivityPub\Federation\ActivityPubTransport;
 use Base3\ActivityPub\Service\ActivityPubAccountService;
 use Base3\ActivityPub\Service\ActivityPubDocuments;
+use Base3\ActivityPub\Service\ActivityPubDiagnostics;
+use Base3\ActivityPub\Service\ActivityPubMaintenanceActions;
 use Base3\ActivityPub\Service\ActivityPubKeyService;
 use Base3\ActivityPub\Service\ActivityPubPublicationService;
 use Base3\ActivityPub\Service\ActivityPubRepository;
@@ -59,7 +61,9 @@ final class ActivityPubPlugin implements IPlugin, ICheck {
 			->set(ActivityPubSignatureVerifier::class, fn($c) => new ActivityPubSignatureVerifier($c->get(IActivityPubTransport::class), $c->get(ActivityPubUrl::class)), $flags)
 			->set(ActivityPubInboxService::class, fn($c) => new ActivityPubInboxService($c->get(IActivityPubAccountService::class), $c->get(ActivityPubUrl::class), $c->get(ActivityPubSignatureVerifier::class), $c->get(IActivityPubRepository::class), $c->get(ActivityPubDocuments::class)), $flags)
 			->set(ActivityPubPublicationService::class, fn($c) => new ActivityPubPublicationService($c->get(IActivityPubAccountService::class), $c->get(IActivityPubKeyService::class), $c->get(ActivityPubDocuments::class), $c->get(IActivityPubRepository::class), $c->get(ActivityPubUrl::class), $c->get(IStateStore::class)), $flags)
-			->set(ActivityPubWorkService::class, fn($c) => new ActivityPubWorkService($c->get(ActivityPubPublicationService::class), $c->get(IActivityPubRepository::class), $c->get(IActivityPubTransport::class), $c->get(IStateStore::class), $c->get(IActivityPubAccountService::class), $c->get(ActivityPubDocuments::class)), $flags)
+			->set(ActivityPubWorkService::class, fn($c) => new ActivityPubWorkService($c->get(ActivityPubPublicationService::class), $c->get(IActivityPubRepository::class), $c->get(IActivityPubTransport::class), $c->get(IStateStore::class), $c->get(IActivityPubAccountService::class), $c->get(ActivityPubDocuments::class), $c->get(ILogger::class)), $flags)
+			->set(ActivityPubDiagnostics::class, fn($c) => new ActivityPubDiagnostics($c->get(IActivityPubAccountService::class), $c->get(IActivityPubKeyService::class), $c->get(IActivityPubRepository::class), $c->get(ActivityPubUrl::class), $c->get(ActivityPubWorkService::class), $c->get(ActivityPubDocuments::class), $c->get(ILogger::class)), $flags)
+			->set(ActivityPubMaintenanceActions::class, fn($c) => new ActivityPubMaintenanceActions($c->get(ActivityPubDiagnostics::class), $c->get(IActivityPubRepository::class), $c->get(ActivityPubUrl::class), $c->get(ActivityPubWorkService::class)), $flags)
 			->set(IActivityPubEndpoint::class, fn($c) => new ActivityPubEndpoint($c->get(IRequest::class), $c->get(IActivityPubAccountService::class), $c->get(IActivityPubRepository::class), $c->get(ActivityPubUrl::class), $c->get(ActivityPubDocuments::class), $c->get(ActivityPubInboxService::class), $c->get(ILogger::class), $c->get(IMvcView::class), $c->get(ITranslation::class)), $flags);
 	}
 

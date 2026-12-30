@@ -2,8 +2,9 @@
 
 This is an overlay on the verified Contourz 5.2 federation installation.
 Preserve existing data and signing keys. No SQL cleanup or new database
-is needed. The patch also incorporates the accepted root .htaccess
-WebFinger/SSE fix and the actual maintenance URL in verify-http.php.
+is needed. This describes the historical editorial upgrade. Its root .htaccess
+configuration has been superseded by the generic front-controller rules in
+[stability-deployment.md](stability-deployment.md).
 
 1. Pause the existing activitypubpublicationjob and activitypubdeliveryjob
    temporarily; wait for any active run to complete. Back up the current

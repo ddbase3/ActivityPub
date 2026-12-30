@@ -16,6 +16,7 @@ use Base3\ActivityPub\Api\IActivityPubRepository;
 use Base3\ActivityPub\Api\IActivityPubTransport;
 use Base3\ActivityPub\Api\IActivityPubAccountService;
 use Base3\CoreFoundation\State\Api\IStateStore;
+use Base3\CoreFoundation\Logger\Api\ILogger;
 use Throwable;
 
 final class ActivityPubWorkService {
@@ -26,40 +27,65 @@ final class ActivityPubWorkService {
 		private readonly IActivityPubTransport $transport,
 		private readonly IStateStore $state,
 		private readonly IActivityPubAccountService $accounts,
-		private readonly ActivityPubDocuments $documents
+		private readonly ActivityPubDocuments $documents,
+		private readonly ILogger $logger
 	) {}
 
-	public function publish(): array {
-		return $this->locked(fn() => $this->publication->synchronize());
+	public function publish(?string $handle = null): array {
+		return $this->locked('publish', fn() => $this->publication->synchronize($handle));
+	}
+
+	/** Reconcile explicit stable local IDs within the same publication lock and budget. */
+	public function publishSelected(array $ids): array {
+		return $this->locked('publish', fn() => $this->publication->synchronize(null, $ids));
 	}
 
 	public function retire(string $handle): array {
-		return $this->locked(fn() => $this->publication->retire($handle));
+		return $this->locked('retire', fn() => $this->publication->retire($handle));
+	}
+
+	public function retireSelected(array $ids): array {
+		return $this->locked('retire', fn() => $this->publication->retireSelected($ids));
 	}
 
 	public function deliver(): array {
-		return $this->locked(function() {
+		return $this->locked('deliver', function() {
 			$result = ['delivered' => 0, 'retry' => 0, 'failed' => 0, 'cancelled' => 0];
 			// A backfill is scheduled by the signed Follow, never by a public GET.
 			// Failure must not prevent already queued Accept/Delete from being delivered.
 			try { $this->backfill(); }
-			catch (Throwable) { $result['backfill_error'] = true; }
+			catch (Throwable $e) { $result['backfill_error'] = self::failure($e); }
 			for ($i = 0; $i < 8; $i++) {
 				$job = $this->repository->claim();
 				if ($job === null) break;
+				$status = null;
+				$reason = null;
 				try {
-					if (!$this->eligible($job)) {
-						$disposition = 'cancelled';
-					} else {
+					$eligible = $this->eligible($job);
+				} catch (Throwable $e) {
+					// No network request was attempted. Preserve the queued activity.
+					$this->repository->complete($job, 'retry', null, 'source_unavailable');
+					$result['retry']++;
+					$this->log('warning', ['delivery_id'=>$job['id'] ?? null,'reason'=>'source_unavailable'] + self::failure($e));
+					continue;
+				}
+				if (!$eligible) {
+					$disposition = 'cancelled';
+					$reason = 'no_longer_eligible';
+				} else {
+					try {
 						$status = $this->transport->deliver($job['inbox'], $job['local_id'], $job['body']);
 						$disposition = $status >= 200 && $status < 300 ? 'delivered'
 							: (in_array($status, [408, 425, 429], true) || $status >= 500 ? 'retry' : 'failed');
+						if ($disposition !== 'delivered') $reason = 'remote_http_error';
+					} catch (Throwable $e) {
+						$disposition = 'retry';
+						$reason = 'transport_error';
+						$this->log('warning', ['delivery_id'=>$job['id'] ?? null,'reason'=>$reason] + self::failure($e));
 					}
-				} catch (Throwable) {
-					$disposition = 'retry';
 				}
 				if ($disposition === 'retry' && (int)$job['attempts'] >= 8) $disposition = 'failed';
-				$this->repository->complete($job, $disposition);
+				$this->repository->complete($job, $disposition, $status, $reason);
 				$result[$disposition]++;
 			}
 			$this->repository->cleanup();
@@ -117,11 +143,41 @@ final class ActivityPubWorkService {
 		return $row !== null && (bool)$row['active'] && $row['source_id'] !== null && $this->accounts->getPost($local, $row['source_id']) !== null;
 	}
 
-	private function locked(callable $work): array {
+	/** Read operational markers without acquiring a work lease or starting jobs. */
+	public function status(): array {
+		$result = ['busy'=>$this->state->get('activitypub.jobs.lock') !== null];
+		foreach (['publish','deliver','retire'] as $action) $result[$action] = $this->state->get('activitypub.jobs.' . $action . '.last');
+		return $result;
+	}
+
+	private static function failure(Throwable $e): array {
+		return ['exception'=>$e::class,'location'=>basename($e->getFile()) . ':' . $e->getLine()];
+	}
+
+	private function log(string $level, array $metadata): void {
+		try { $this->logger->logLevel($level, ActivityPubDocuments::json($metadata), ['scope'=>'activitypub.jobs']); }
+		catch (Throwable) { /* Observability must not invalidate committed work. */ }
+	}
+
+	private function locked(string $action, callable $work): array {
 		$key = 'activitypub.jobs.lock';
 		$token = bin2hex(random_bytes(16));
 		if (!$this->state->setIfNotExists($key, $token, 900)) return ['busy' => true];
-		try { return $work(); }
-		finally { if ($this->state->get($key) === $token) $this->state->delete($key); }
+		$start = time();
+		$marker = 'activitypub.jobs.' . $action . '.last';
+		try {
+			$this->state->set($marker, ['started_at'=>$start,'outcome'=>'running']);
+			try {
+				$result = $work();
+				$outcome = isset($result['account_errors']) || isset($result['backfill_error']) || !empty($result['failed']) || !empty($result['retry']) ? 'attention' : 'finished';
+			} catch (Throwable $e) {
+				$result = ['error'=>'work_failed'] + self::failure($e);
+				$outcome = 'failed';
+			}
+			$record = ['started_at'=>$start,'finished_at'=>time(),'outcome'=>$outcome,'result'=>$result];
+			$this->state->set($marker, $record);
+			$this->log($outcome === 'finished' ? 'info' : 'warning', ['action'=>$action] + $record);
+			return $result;
+		} finally { if ($this->state->get($key) === $token) $this->state->delete($key); }
 	}
 }

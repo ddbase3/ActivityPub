@@ -91,6 +91,14 @@ interface IActivityPubRepository {
 	/** List active actor source IDs for withdrawal reconciliation. @throws \RuntimeException On invalid state or database failure. */
 	public function actorIds(): array;
 
+	/**
+	 * Read reserved actor records, including paused and permanently retired actors.
+	 * The complete technical identity inventory contains no note bodies or keys.
+	 * @return array<string,array> Actor rows keyed by their stable local ID.
+	 * @throws \RuntimeException On database failure; never returns a partial snapshot.
+	 */
+	public function actorRecords(): array;
+
 	/** Count active actors and notes using ledger rows, not provider payloads. @throws \RuntimeException On invalid state or database failure. */
 	public function activeCounts(): array;
 
@@ -163,8 +171,25 @@ interface IActivityPubRepository {
 	/** Claim at most one due delivery using an expiring lease. @throws \RuntimeException On invalid state or database failure. */
 	public function claim(): ?array;
 
-	/** Complete, retry, fail or cancel the exact leased delivery. @throws \RuntimeException On invalid state or database failure. */
-	public function complete(array $job, string $result): void;
+	/**
+	 * Complete the exact leased delivery and persist its technical outcome.
+	 * @param array $job Claimed delivery with its lease and attempt count.
+	 * @param string $result delivered, retry, failed or cancelled.
+	 * @param int|null $httpStatus Actual remote response, if one was received.
+	 * @param string|null $reason Technical reason code, never remote content. source_unavailable
+	 *        postpones delivery without exhausting the remote attempt budget.
+	 * @return void
+	 * @throws \RuntimeException On invalid state or database failure.
+	 */
+	public function complete(array $job, string $result, ?int $httpStatus = null, ?string $reason = null): void;
+
+	/**
+	 * Read bounded delivery and publication diagnostics for one local actor.
+	 * @param string $local Reserved local identity.
+	 * @return array Operational metadata only, without private bodies or recipient identifiers.
+	 * @throws \RuntimeException On database failure.
+	 */
+	public function accountDiagnostics(string $local): array;
 
 	/** Apply bounded retention cleanup to existing federation records. @throws \RuntimeException On invalid state or database failure. */
 	public function cleanup(): void;

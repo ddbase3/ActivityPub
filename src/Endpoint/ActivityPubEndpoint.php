@@ -48,6 +48,7 @@ final class ActivityPubEndpoint implements IActivityPubEndpoint {
 	public function getOutput(array $match): string {
 		header('Cache-Control: no-store');
 		header('X-Content-Type-Options: nosniff');
+		$outcome = null;
 		try {
 			$kind = $match['ap'];
 			$method = $this->request->server('REQUEST_METHOD', 'GET');
@@ -92,10 +93,24 @@ final class ActivityPubEndpoint implements IActivityPubEndpoint {
 			header('Content-Type: ' . $type . '; charset=utf-8');
 			return $method === 'HEAD' ? '' : (is_array($body) ? ActivityPubDocuments::json($body) : $body);
 		} catch (ProtocolException $e) {
+			$outcome = ['reason'=>$e->getMessage()];
 			return $this->error($e->status, $e->getMessage());
 		} catch (Throwable $e) {
-			$this->logger->error('ActivityPub protocol request failed.', ['exception_type' => get_class($e)]);
+			$outcome = ['reason'=>'service_unavailable','exception'=>$e::class,'location'=>basename($e->getFile()) . ':' . $e->getLine()];
 			return $this->error(503, 'service_unavailable');
+		} finally {
+			try {
+				$kind = $match['ap'] ?? '';
+				if ($outcome !== null || in_array($kind, ['webfinger','actor','inbox','outbox'], true)) {
+					$event = ['route'=>$kind, 'http_status'=>http_response_code(), 'method'=>$this->request->server('REQUEST_METHOD', 'GET'), 'local_id'=>$match['user'] ?? null];
+					if ($kind === 'webfinger') {
+						$resource = $this->request->get('resource');
+						if (is_string($resource) && preg_match('/^acct:([a-z0-9_]{1,64})@([^@]+)$/D', $resource, $m) &&
+							strcasecmp($m[2], $this->url->host()) === 0) $event['handle'] = $m[1];
+					}
+					$this->logger->logLevel($outcome === null ? 'info' : 'warning', ActivityPubDocuments::json($event + ($outcome ?? [])), ['scope'=>'activitypub.http']);
+				}
+			} catch (Throwable) { /* Logging must never change the protocol response. */ }
 		}
 	}
 
@@ -220,6 +235,7 @@ final class ActivityPubEndpoint implements IActivityPubEndpoint {
 				$row = $this->repository->actorByHandle($m[1]);
 			} elseif (str_starts_with($resource, $base . '/users/') && preg_match('/^[a-z0-9_]{1,64}$/D', $local = substr($resource, strlen($base . '/users/')))) {
 				$row = $this->repository->publication($local);
+				if ($row === null && $this->accounts->getAccount($local) !== null) throw new ProtocolException(503, 'actor_not_prepared');
 			} else throw new ProtocolException(404, 'resource_not_found');
 			if (!$row || $row['handle'] === null || !(bool)$row['active'] || (bool)$row['retired']) throw new ProtocolException(404, 'resource_not_found');
 			$account = $this->account($row['local_id']);
@@ -235,7 +251,7 @@ final class ActivityPubEndpoint implements IActivityPubEndpoint {
 		]];
 		if ($kind === 'nodeinfo') {
 			$counts = $this->repository->activeCounts();
-			return ['version' => $match['version'], 'software' => ['name' => 'base3-activitypub', 'version' => '5.4.1'],
+			return ['version' => $match['version'], 'software' => ['name' => 'base3-activitypub', 'version' => '5.4.2'],
 				'protocols' => ['activitypub'], 'services' => ['inbound' => [], 'outbound' => []],
 				'openRegistrations' => false, 'usage' => ['users' => ['total' => $counts['actors']], 'localPosts' => $counts['posts']], 'metadata' => (object)[]];
 		}

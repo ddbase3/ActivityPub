@@ -203,6 +203,14 @@ final class ActivityPubRepository implements IActivityPubRepository {
 		return array_column($this->rows("SELECT local_id FROM base3_activitypub_publication WHERE source_id IS NULL AND active=1 ORDER BY local_id"), 'local_id');
 	}
 
+	public function actorRecords(): array {
+		$result = [];
+		foreach ($this->rows("SELECT " . self::PUBLICATION_COLUMNS . " FROM base3_activitypub_publication WHERE source_id IS NULL ORDER BY local_id") as $row) {
+			$result[$row['local_id']] = $row;
+		}
+		return $result;
+	}
+
 	public function activeCounts(): array {
 		$row = $this->one("SELECT COUNT(CASE WHEN source_id IS NULL THEN 1 END) AS actors, COUNT(CASE WHEN source_id IS NOT NULL THEN 1 END) AS posts FROM base3_activitypub_publication WHERE active=1");
 		return ['actors' => (int)($row['actors'] ?? 0), 'posts' => (int)($row['posts'] ?? 0)];
@@ -323,20 +331,38 @@ final class ActivityPubRepository implements IActivityPubRepository {
 			if (!$row) return null;
 			$lease = bin2hex(random_bytes(16));
 			$id = (int)$row['id'];
-			$this->write("UPDATE base3_activitypub_delivery SET status='sending',lease=" . $this->q($lease) . ",attempts=attempts+1,next_at=" . ($now+120) . " WHERE id=$id");
+			$this->write("UPDATE base3_activitypub_delivery SET status='sending',lease=" . $this->q($lease) . ",attempts=attempts+1,last_attempt_at=$now,next_at=" . ($now+120) . " WHERE id=$id");
 			$row['lease'] = $lease;
 			$row['attempts'] = (int)$row['attempts'] + 1;
 			return $row;
 		});
 	}
 
-	public function complete(array $job, string $result): void {
-		if (!in_array($result, ['delivered','retry','failed','cancelled'], true)) throw new RuntimeException('Invalid delivery disposition.');
+	public function complete(array $job, string $result, ?int $httpStatus = null, ?string $reason = null): void {
+		if (!in_array($result, ['delivered','retry','failed','cancelled'], true) ||
+			($httpStatus !== null && ($httpStatus < 100 || $httpStatus > 599)) ||
+			($reason !== null && !preg_match('/^[a-z_]{1,48}$/D', $reason))) throw new RuntimeException('Invalid delivery disposition.');
+		$localFailure = $result === 'retry' && $reason === 'source_unavailable';
 		$attempts = (int)$job['attempts'];
-		if ($result === 'retry' && $attempts >= 8) $result = 'failed';
-		$next = time() + min(21600, 30 * (2 ** min($attempts, 12)));
+		if ($result === 'retry' && !$localFailure && $attempts >= 8) $result = 'failed';
+		$now = time();
+		$next = $now + ($localFailure ? 30 : min(21600, 30 * (2 ** min($attempts, 12))));
 		$body = $result === 'retry' || $result === 'failed' ? '' : ",body=''";
-		$this->write("UPDATE base3_activitypub_delivery SET status=" . $this->q($result) . ",next_at=$next,lease=''" . ($result === 'cancelled' ? ",attempts=GREATEST(attempts-1,0)" : "") . $body . " WHERE id=" . (int)$job['id'] . " AND lease=" . $this->q($job['lease']) . " AND status='sending'");
+		$undoAttempt = $localFailure || $result === 'cancelled' ? ",attempts=GREATEST(attempts-1,0)" : "";
+		$this->write("UPDATE base3_activitypub_delivery SET status=" . $this->q($result) . ",next_at=$next,lease='',last_result_at=$now,last_http_status=" .
+			($httpStatus === null ? 'NULL' : (string)$httpStatus) . ",last_error=" . ($reason === null ? 'NULL' : $this->q($reason)) .
+			$undoAttempt . $body . " WHERE id=" . (int)$job['id'] . " AND lease=" . $this->q($job['lease']) . " AND status='sending'");
+	}
+
+	public function accountDiagnostics(string $local): array {
+		$id = $this->q($local);
+		return [
+			'publications' => $this->rows("SELECT object_key,source_id,active,revision,revision_time,retired FROM base3_activitypub_publication WHERE local_id=$id ORDER BY object_key LIMIT 100"),
+			'publication_counts' => $this->rows("SELECT active,COUNT(*) AS total FROM base3_activitypub_publication WHERE local_id=$id GROUP BY active"),
+			'followers' => $this->one("SELECT COUNT(*) AS total,COALESCE(SUM(backfill_pending),0) AS backfill_pending FROM base3_activitypub_follow WHERE local_id=$id"),
+			'delivery_counts' => $this->rows("SELECT kind,status,COUNT(*) AS total FROM base3_activitypub_delivery WHERE local_id=$id GROUP BY kind,status"),
+			'deliveries' => $this->rows("SELECT id,kind,object_key,status,attempts,created_at,next_at,last_attempt_at,last_result_at,last_http_status,last_error FROM base3_activitypub_delivery WHERE local_id=$id ORDER BY id DESC LIMIT 100")
+		];
 	}
 
 	/** Remove expired message content; retain replay fingerprints and delivery provenance for withdrawal. */

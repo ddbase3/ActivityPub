@@ -196,3 +196,38 @@ photo occurrence IDs, signing keys and the existing queue stay unchanged.
 A target prepared after a related actor has been processed is included in
 the next completed sweep. Active Actor Updates share the persisted revision
 instant with GET, as Notes already do. No new schema or job is required.
+
+## Operational diagnostics and bounded reconciliation (5.4.2)
+
+The existing maintenance output remains CLI only. See
+[stability-deployment.md](docs/stability-deployment.md) for the diagnostic commands,
+selected-account reconciliation, delivery outcomes and generic front-controller
+rules. Discovery does not require followers or posts. HTTP acceptance of an outbound
+activity is not confirmation of display or indexing on the remote instance.
+
+## Shared maintenance operations (5.4.3)
+
+The CLI output and the Contourz administration use
+`ActivityPubMaintenanceActions` and the established `ActivityPubWorkService`.
+All existing CLI action names remain: status, preview, diagnose, logs,
+prepare, deliver, messages, interactions, retire. The UI can also address
+stable local IDs and explicit selections without ambiguity. A selected
+reconciliation uses the same bounded publication implementation and lock,
+does not alter the automatic cursor, and reports remaining IDs. CLI selection
+operations use --action=prepare_selected or --action=retire_selected with
+--ids=local_id_1,local_id_2, and --action=diagnose_id --id=local_id. Retirement
+remains explicit, irreversible and forbidden for released or active actors.
+
+The administrative inventory joins the authoritative communication provider
+snapshot and reserved actor records with aggregate ledger counts. It includes
+not-yet-prepared accounts, withdrawn and retired actors. Locally published
+means an active prepared actor and available signing key, not confirmation
+that a server or client imported an activity. Accepted counts reflect the
+currently retained HTTP-accepted delivery records.
+
+An unavailable logging service is reported separately as recent_http_error,
+http_error or jobs_error with a null corresponding log result. This does
+not turn unavailable logging into an empty successful result. CLI callers
+continue receiving the independent source and ledger diagnostics.
+
+See the ContourzWebsite deployment guide for the operator UI and acceptance.

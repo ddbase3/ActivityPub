@@ -36,18 +36,44 @@ final class ActivityPubPublicationService {
 		private readonly IStateStore $state
 	) {}
 
-	public function synchronize(): array {
-		// Enumeration must complete successfully before considering any absent actor.
-		$accounts = $this->accounts->getAccounts();
-		$ids = array_values(array_unique(array_merge(array_keys($accounts), $this->repository->actorIds())));
-		sort($ids, SORT_STRING);
-		$cursor = (string)$this->state->get(self::CURSOR, '');
-		// Give source withdrawals priority even when the ordinary sweep cursor has passed them.
-		$missing = array_values(array_filter($ids, static fn($id) => !isset($accounts[$id])));
-		$remaining = array_values(array_unique(array_merge($missing, array_filter($ids, static fn($id) => strcmp($id, $cursor) > 0))));
+	/**
+	 * Reconcile the existing federation ledger for the automatic sweep, a reserved
+	 * handle, or explicit stable source IDs. All scopes share the same work budget.
+	 * @param ?string $handle Existing CLI handle; null for an automatic sweep.
+	 * @param ?array $selectedIds Explicit UI selection; mutually exclusive with handle.
+	 * @return array Existing counters and remaining work; selected calls include remaining IDs.
+	 * @throws \InvalidArgumentException On malformed selection; source failures propagate.
+	 */
+	public function synchronize(?string $handle = null, ?array $selectedIds = null): array {
+		$automatic = $handle === null && $selectedIds === null;
+		if ($handle !== null && $selectedIds !== null) throw new \InvalidArgumentException('Conflicting publication scope.');
+		// The automatic sweep must enumerate successfully before considering absence.
+		// A selected reserved identity can be checked directly at the existing source.
+		if ($selectedIds !== null) {
+			$ids = $this->selectedIds($selectedIds);
+		} elseif ($handle === null) {
+			$accounts = $this->accounts->getAccounts();
+			$ids = array_values(array_unique(array_merge(array_keys($accounts), $this->repository->actorIds())));
+			sort($ids, SORT_STRING);
+		} else {
+			$row = $this->repository->actorByHandle($handle);
+			$local = $row['local_id'] ?? null;
+			if ($local === null) {
+				$matches = array_filter($this->accounts->getAccounts(), static fn($account) => $account->getPreferredUsername() === $handle);
+				if (count($matches) !== 1) throw new RuntimeException('Unknown or ambiguous account handle.');
+				$local = array_key_first($matches);
+			}
+			$ids = [$local];
+		}
+		$cursor = $automatic ? (string)$this->state->get(self::CURSOR, '') : '';
+		// A single fair sweep includes withdrawn identities. Otherwise a permanently
+		// paused set larger than ACCOUNT_LIMIT can starve all later active actors.
+		$remaining = array_values(array_filter($ids, static fn($id) => strcmp($id, $cursor) > 0));
 		$changed = 0;
 		$withdrawn = 0;
 		$processed = 0;
+		$errors = [];
+		$partial = [];
 		$deadline = microtime(true) + 25;
 		$complete = true;
 		foreach ($remaining as $local) {
@@ -56,19 +82,40 @@ final class ActivityPubPublicationService {
 				break;
 			}
 			// Recheck the candidate against the current source, not a persisted list.
-			$account = $this->accounts->getAccount($local);
-			if (!$this->synchronizeAccount($local, $account, $changed, $withdrawn, $deadline)) {
-				$complete = false;
-				break;
+			try {
+				$account = $this->accounts->getAccount($local);
+				if (!$this->synchronizeAccount($local, $account, $changed, $withdrawn, $deadline)) {
+					$complete = false;
+					$partial[] = $local;
+				}
+			} catch (\Throwable $e) {
+				// A failed account is retried in the next sweep. Enumeration errors above
+				// remain fatal and must never be treated as an empty provider.
+				$errors[$local] = ['exception'=>$e::class, 'location'=>basename($e->getFile()) . ':' . $e->getLine()];
 			}
 			$processed++;
-			// Prioritized missing actors do not skip earlier accounts in the normal sweep.
-			if (!in_array($local, $missing, true)) $this->state->set(self::CURSOR, $local);
+			if ($automatic) $this->state->set(self::CURSOR, $local);
+			if ($partial) break;
 		}
-		if ($complete) $this->state->delete(self::CURSOR);
+		if ($automatic && $complete) $this->state->delete(self::CURSOR);
 		$counts = $this->repository->activeCounts();
 		return ['active' => $counts['actors'] + $counts['posts'], 'changed' => $changed, 'withdrawn' => $withdrawn,
-			'processed_accounts' => $processed, 'remaining' => !$complete];
+			'processed_accounts' => $processed, 'remaining' => !$complete] +
+			($errors ? ['account_errors'=>$errors] : []) + ($partial ? ['partial_accounts'=>$partial] : []) +
+			($selectedIds !== null ? ['remaining_ids'=>array_values(array_unique(array_merge($partial, array_slice($remaining, $processed))))] : []);
+	}
+
+	/** Validate the entire selection against the authoritative current source and reserved actors before work. */
+	private function selectedIds(array $selection): array {
+		if (!$selection || count($selection) > 5000) throw new \InvalidArgumentException('Invalid account selection.');
+		$ids = [];
+		foreach ($selection as $id) {
+			if (!is_string($id) || !ActivityPubAccountService::validId($id) || ctype_digit($id)) throw new \InvalidArgumentException('Invalid account selection.');
+			$ids[$id] = $id;
+		}
+		$known = $this->accounts->getAccounts() + $this->repository->actorRecords();
+		if (array_diff_key($ids, $known)) throw new \InvalidArgumentException('Unknown account selection.');
+		return array_values($ids);
 	}
 
 	private function synchronizeAccount(string $local, ?ICommunicationAccount $account, int &$changed, int &$withdrawn, float $deadline): bool {
@@ -77,8 +124,6 @@ final class ActivityPubPublicationService {
 			// A permanent deletion can never be undone by editing a source tag.
 			return true;
 		}
-		// Get a complete account-scoped source snapshot before any missing item is withdrawn.
-		$posts = $account === null ? [] : $this->accounts->getPosts($local);
 		$active = [];
 		foreach ($this->repository->publications($local, true) as $row) {
 			if ($row['source_id'] === null) continue;
@@ -86,6 +131,7 @@ final class ActivityPubPublicationService {
 			$active[$row['source_id']] = $row;
 		}
 		if ($account !== null) {
+			if ($actor !== null && $this->keys->getPublicKeyPem($local) === '') throw new RuntimeException('Existing actor signing key is missing.');
 			$this->keys->ensureKeys($local);
 			$handle = $actor['handle'] ?? $this->reserveHandle($account);
 			$doc = $this->documents->actor($account, $handle);
@@ -113,6 +159,9 @@ final class ActivityPubPublicationService {
 				$changed++;
 			}
 		}
+		// Discovery is prepared independently of post reconciliation. Never withdraw
+		// posts based on a failed or partial account-scoped source read.
+		$posts = $account === null ? [] : $this->accounts->getPosts($local);
 		// Withdraw missing posts first, without equating a partial page or exception with absence.
 		foreach ($active as $source => $row) {
 			if (isset($posts[$source])) continue;
@@ -227,15 +276,48 @@ final class ActivityPubPublicationService {
 		});
 	}
 
+	/**
+	 * Retire a selected set under the existing work lock. Preflight all IDs
+	 * before starting; the ordinary retire method rechecks live eligibility.
+	 * The result explicitly identifies failures and unprocessed IDs.
+	 */
+	public function retireSelected(array $selection): array {
+		$ids = $this->selectedIds($selection);
+		$handles = [];
+		foreach ($ids as $id) {
+			$row = $this->repository->publication($id);
+			if ($row === null || $row['handle'] === null) throw new \InvalidArgumentException('Unknown actor.');
+			$this->assertRetirable($row);
+			$handles[$id] = $row['handle'];
+		}
+		$deadline = microtime(true) + 25;
+		$results = [];
+		$errors = [];
+		$processed = 0;
+		foreach ($handles as $id=>$handle) {
+			if ($processed >= self::ACCOUNT_LIMIT || microtime(true) >= $deadline) break;
+			try { $results[$id] = $this->retire($handle); }
+			catch (\Throwable $e) { $errors[$id] = ['exception'=>$e::class, 'location'=>basename($e->getFile()) . ':' . $e->getLine()]; }
+			$processed++;
+		}
+		return ['results'=>$results,'processed_accounts'=>$processed,'remaining'=>$processed < count($ids),
+			'remaining_ids'=>array_slice($ids, $processed)] + ($errors ? ['account_errors'=>$errors] : []);
+	}
+
+	private function assertRetirable(array $row): void {
+		$local = $row['local_id'];
+		if ((bool)$row['active'] || $this->accounts->getAccount($local) !== null || $this->repository->publications($local, true)) {
+			throw new RuntimeException('Remove the source release and complete synchronization before retirement.');
+		}
+	}
+
 	/** Explicit irreversible retirement; never called as a result of a source tag change. */
 	public function retire(string $handle): array {
 		$row = $this->repository->actorByHandle($handle);
 		if (!$row) throw new RuntimeException('Unknown account handle.');
 		if ((bool)$row['retired']) return ['retired' => true, 'account' => $handle];
 		$local = $row['local_id'];
-		if ((bool)$row['active'] || $this->accounts->getAccount($local) !== null || $this->repository->publications($local, true)) {
-			throw new RuntimeException('Remove the source release and complete synchronization before retirement.');
-		}
+		$this->assertRetirable($row);
 		$this->repository->transaction(function() use ($row, $local) {
 			if (!$this->repository->lockActiveActor($local, true)) throw new RuntimeException('Actor identity unavailable.');
 			$id = $this->url->actor($local);

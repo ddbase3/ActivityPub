@@ -217,7 +217,7 @@ final class ActivityPubFederationTest extends TestCase {
 			$delivered[] = json_decode($body,true,64,JSON_THROW_ON_ERROR);
 			return 202;
 		});
-		$worker = new ActivityPubWorkService($publisher,$repo,$transport,$this->state(),$catalog,$docs);
+		$worker = new ActivityPubWorkService($publisher,$repo,$transport,$this->state(),$catalog,$docs,$this->createMock(ILogger::class));
 		self::assertSame(2,$worker->deliver()['delivered']);
 		self::assertSame($changes,$delivered);
 
@@ -416,7 +416,7 @@ final class ActivityPubFederationTest extends TestCase {
 		$transport->expects(self::once())->method('deliver')->willReturn(202);
 		$state=$this->state();
 		$publisher=new ActivityPubPublicationService($catalog,$keys,$docs,$repo,$url,$state);
-		$worker=new ActivityPubWorkService($publisher,$repo,$transport,$state,$catalog,$docs);
+		$worker=new ActivityPubWorkService($publisher,$repo,$transport,$state,$catalog,$docs,$this->createMock(ILogger::class));
 		self::assertSame(1,$worker->deliver()['delivered']);
 		self::assertSame(['cancelled','delivered'],$results);
 	}
@@ -442,7 +442,7 @@ final class ActivityPubFederationTest extends TestCase {
 		$transport->expects(self::once())->method('deliver')->willReturn(202);
 		$state=$this->state();
 		$publisher=new ActivityPubPublicationService($catalog,$keys,$docs,$repo,$url,$state);
-		$worker=new ActivityPubWorkService($publisher,$repo,$transport,$state,$catalog,$docs);
+		$worker=new ActivityPubWorkService($publisher,$repo,$transport,$state,$catalog,$docs,$this->createMock(ILogger::class));
 		self::assertSame(1,$worker->deliver()['delivered']);
 		self::assertSame(['cancelled','delivered'],$results);
 	}
@@ -475,7 +475,97 @@ final class ActivityPubFederationTest extends TestCase {
 		$transport->expects(self::never())->method('deliver');
 		$state=$this->state();
 		$publisher=new ActivityPubPublicationService($catalog,$keys,$docs,$repo,$url,$state);
-		$worker=new ActivityPubWorkService($publisher,$repo,$transport,$state,$catalog,$docs);
+		$worker=new ActivityPubWorkService($publisher,$repo,$transport,$state,$catalog,$docs,$this->createMock(ILogger::class));
 		self::assertSame(0,$worker->deliver()['delivered']);
 	}
+	public function testUnavailableSourceDefersWithoutRemoteAttempt(): void {
+		[$url,$keys,$docs]=$this->documents();
+		$catalog=$this->createMock(IActivityPubAccountService::class);
+		$catalog->method('getAccount')->willThrowException(new \RuntimeException('Local publication is busy.'));
+		$repo=$this->createMock(IActivityPubRepository::class);
+		$repo->method('publication')->willReturn(['active'=>1,'retired'=>0]);
+		$job=['id'=>42,'kind'=>'Create','local_id'=>'alice','attempts'=>8];
+		$repo->method('claim')->willReturnOnConsecutiveCalls($job,null);
+		$repo->expects(self::once())->method('complete')->with($job,'retry',null,'source_unavailable');
+		$transport=$this->createMock(IActivityPubTransport::class);
+		$transport->expects(self::never())->method('deliver');
+		$state=$this->state();
+		$publisher=new ActivityPubPublicationService($catalog,$keys,$docs,$repo,$url,$state);
+		$worker=new ActivityPubWorkService($publisher,$repo,$transport,$state,$catalog,$docs,$this->createMock(ILogger::class));
+		self::assertSame(1,$worker->deliver()['retry']);
+		self::assertSame('attention',$worker->status()['deliver']['outcome']);
+		self::assertFalse($worker->status()['busy']);
+	}
+
+	public function testPausedIdentitiesDoNotStarveNewAccount(): void {
+		[$url,$keys,$docs]=$this->documents();
+		$catalog=$this->createMock(IActivityPubAccountService::class);
+		$account=new CommunicationAccount('z_new','Gallery','',new DateTimeImmutable('2020-01-01'));
+		$catalog->method('getAccounts')->willReturn(['z_new'=>$account]);
+		$catalog->method('getAccount')->willReturnCallback(static fn($id) => $id==='z_new' ? $account : null);
+		$catalog->method('getPosts')->willThrowException(new \RuntimeException('Post source unavailable.'));
+		$repo=$this->createMock(IActivityPubRepository::class);
+		$paused=[];
+		for ($n=1;$n<=30;$n++) $paused[]=sprintf('old_%02d',$n);
+		$repo->method('actorIds')->willReturn($paused);
+		$repo->method('publication')->willReturnCallback(static fn($id) => str_starts_with($id,'old_') ? ['active'=>0,'retired'=>0] : null);
+		$repo->method('activeCounts')->willReturn(['actors'=>0,'posts'=>0]);
+		$repo->method('transaction')->willReturnCallback(static fn($work) => $work());
+		$repo->expects(self::once())->method('markPublication')->with('z_new','z_new',self::isType('string'),1,true);
+		$state=$this->state();
+		$publisher=new ActivityPubPublicationService($catalog,$keys,$docs,$repo,$url,$state);
+		self::assertTrue($publisher->synchronize()['remaining']);
+		$result=$publisher->synchronize();
+		self::assertFalse($result['remaining']);
+		self::assertSame(1,$result['changed']);
+		self::assertArrayHasKey('z_new',$result['account_errors']);
+	}
+
+
+	public function testDiscoveryDoesNotDependOnPostsOrFollowers(): void {
+		[$url,$keys]=$this->documents();
+		$account=new CommunicationAccount('xrm_alice','Gallery','Bio',new DateTimeImmutable('2020-01-01'),null,null,'alice','/v/alice');
+		$row=['handle'=>'alice','local_id'=>'xrm_alice','active'=>1,'retired'=>0,'revision'=>1];
+		$repo=$this->createMock(IActivityPubRepository::class);
+		$ready=true;
+		$repo->method('actorByHandle')->willReturnCallback(static function($handle) use (&$ready,$row) {
+			return $ready && $handle==='alice' ? $row : null;
+		});
+		$repo->method('publication')->willReturnCallback(static function($key) use (&$ready,$row) {
+			return $ready && $key==='xrm_alice' ? $row : null;
+		});
+		$repo->expects(self::never())->method('followers');
+		$catalog=$this->createMock(IActivityPubAccountService::class);
+		$catalog->method('getAccount')->willReturn($account);
+		$catalog->expects(self::never())->method('getAccounts');
+		$catalog->expects(self::never())->method('getPosts');
+		$docs=new ActivityPubDocuments($url,$keys,$repo,$catalog);
+		$request=$this->createMock(IRequest::class);
+		$request->method('server')->willReturnCallback(static fn($key,$default=null) => ['REQUEST_METHOD'=>'GET','HTTP_ACCEPT'=>'application/activity+json'][$key] ?? $default);
+		$resource='acct:alice@local.example';
+		$request->method('get')->willReturnCallback(static function($key,$default=null) use (&$resource) {
+			return $key==='resource' ? $resource : $default;
+		});
+		$inbox=new ActivityPubInboxService($catalog,$url,new ActivityPubSignatureVerifier($this->createMock(IActivityPubTransport::class),$url),$repo,$docs);
+		$ep=new ActivityPubEndpoint($request,$catalog,$repo,$url,$docs,$inbox,$this->createMock(ILogger::class),$this->createMock(IMvcView::class),$this->createMock(ITranslation::class));
+		$resource='acct:alice@'.$url->host();
+		$wf=json_decode($ep->getOutput(['ap'=>'webfinger']),true);
+		self::assertSame(200,http_response_code());
+		self::assertSame($url->actor('xrm_alice'),$wf['links'][0]['href']);
+		$actor=json_decode($ep->getOutput(['ap'=>'actor','user'=>'xrm_alice']),true);
+		self::assertSame(200,http_response_code());
+		self::assertSame('alice',$actor['preferredUsername']);
+		self::assertTrue($actor['discoverable']);
+		$ready=false;
+		self::assertSame(['error'=>'actor_not_prepared'],json_decode($ep->getOutput(['ap'=>'actor','user'=>'xrm_alice']),true));
+		self::assertSame(503,http_response_code());
+		$resource=$url->actor('xrm_alice');
+		self::assertSame(['error'=>'actor_not_prepared'],json_decode($ep->getOutput(['ap'=>'webfinger']),true));
+		self::assertSame(503,http_response_code());
+		$resource='acct:unknown@'.$url->host();
+		self::assertSame(['error'=>'resource_not_found'],json_decode($ep->getOutput(['ap'=>'webfinger']),true));
+		self::assertSame(404,http_response_code());
+	}
+
+
 }
